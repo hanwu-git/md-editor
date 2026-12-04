@@ -1411,6 +1411,42 @@
     }
   }
 
+  // MD 导出 Word 文档:marked AST → docx 库生成(base64)→ 后端选路径写盘。
+  // 与 importWordToMd 对称,复用同一进度提示;图片按当前文档路径解析相对引用。
+  async function exportWordFile() {
+    if (!window.mdAPI || !window.__mdExportWord) return;
+    const content = editor.value;
+    if (!content.trim()) { alert('当前文档为空，无可导出内容'); return; }
+    const tab = curTab();
+    const docPath = (tab && tab.path) || null;
+    let defaultName = '文档.docx';
+    if (tab && tab.fileName) {
+      defaultName = tab.fileName.replace(/\.(md|markdown|mdown|txt)$/i, '') + '.docx';
+    }
+    const toast = $('convert-toast');
+    const text = $('convert-text');
+    const stage = (msg) => {
+      if (text) text.textContent = msg;
+      toast.classList.remove('hidden');
+      return new Promise((r) => setTimeout(r, 50));
+    };
+    try {
+      await stage('正在加载转换组件…');
+      await window.__mdExportWord.ensureLibs();
+      await stage('正在生成 Word 文档（图片读取中）…');
+      const docxB64 = await window.__mdExportWord.export(content, docPath);
+      await stage('正在写入文件…');
+      const r = await mdAPI.exportDocxSave(defaultName, docxB64);
+      if (r && r.canceled) return;
+      if (r && r.error) { alert('导出 Word 失败：' + r.error); return; }
+      alert('已导出 Word：\n' + (r && r.path ? r.path : ''));
+    } catch (e) {
+      alert('导出 Word 失败：' + (e && e.message ? e.message : e));
+    } finally {
+      toast.classList.add('hidden');
+    }
+  }
+
   function markDirty(d) {
     state.dirty = d;
     const t = curTab();
@@ -1492,6 +1528,7 @@
         { label: '另存为…', acc: 'Ctrl+Shift+S', action: () => saveFileAs() },
         { label: '导出 PDF…', acc: 'Ctrl+P', action: () => exportPdf() },
         { label: 'Word 转 MD 文档…', action: () => importWordToMd() },
+        { label: '导出为 Word 文档…', action: () => exportWordFile() },
         { type: 'sep' },
         { label: '最近打开的文件', sub: true, recent: true },
         { type: 'sep' },

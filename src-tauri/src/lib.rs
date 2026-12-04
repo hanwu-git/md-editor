@@ -71,6 +71,7 @@ pub fn run() {
             commands::edit_read_clipboard,
             commands::save_clipboard_image,
             commands::export_pdf,
+            commands::export_docx_save,
             commands::window_set_title,
             commands::win_minimize,
             commands::win_maximize,

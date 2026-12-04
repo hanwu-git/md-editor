@@ -1,6 +1,6 @@
-# MD编辑器 v7.0.2
+# MD编辑器 v7.1.0
 
-本地 Markdown 编辑器桌面应用，分屏实时预览、Mermaid 流程图、代码高亮、查找替换、多编码支持、明暗主题、视图开关、多标签页、双向跳转、外链系统浏览器打开、Word 转 MD 文档。**完全本地运行，无需联网。**
+本地 Markdown 编辑器桌面应用，分屏实时预览、Mermaid 流程图、代码高亮、查找替换、多编码支持、明暗主题、视图开关、多标签页、双向跳转、外链系统浏览器打开、Word 转 MD 文档、MD 导出 Word 文档。**完全本地运行，无需联网。**
 
 > 基于 **Tauri 2** 重构（v5.0.0 起），替代原 Electron 方案，体积更小、启动更快。
 
@@ -41,6 +41,7 @@ npm run build:nsis       # 仅生成 NSIS 安装包
 | 多编码支持 | UTF-8（含 BOM）/ GBK / UTF-16LE / UTF-16BE 自动检测；状态栏点击编码可转码另存 |
 | **外链系统浏览器打开** | 预览区点击 `http(s)` 链接时，通过系统默认浏览器打开，不在应用内导航（v6.0.1 修复） |
 | **Word 转 MD 文档** | 文件菜单一键导入 `.docx`：标题映射大纲（`#`/`##`）、图片落盘到 `image/` 相对引用、表格转 GFM 管道表格、列表层级还原；mammoth.js + turndown.js 本地转换，全程无 AI、无联网（v7.0.0 新增） |
+| **MD 导出 Word 文档** | 文件菜单一键导出 `.docx`：标题映射 Heading 1-6、粗斜删/链接/列表/表格/图片/代码块/引用块还原，图片按原尺寸嵌入（超宽等比缩放）；marked AST + docx 库本地生成，全程无 AI、无联网（v7.1.0 新增） |
 | 单实例锁 | 应用已运行时再次打开文件，自动聚焦原窗口并载入新文件（命令行参数转发） |
 | 窗口体验 | 自定义无边框标题栏，可拖拽移动；窗口尺寸/位置/最大化状态记忆 |
 | 快捷键 | Ctrl+F 查找、Ctrl+H 替换、Ctrl+S 保存、Ctrl+Shift+S 另存为、Ctrl+N 新建、Ctrl+O 打开、Ctrl+W 关闭标签 |
@@ -52,7 +53,7 @@ npm run build:nsis       # 仅生成 NSIS 安装包
 |---|---|
 | 可执行文件名 | `md-editor.exe` |
 | 应用标识 | `com.hanwu.mdeditor` |
-| 应用窗口标题栏 | `未命名 - MD编辑器 v7.0.2` |
+| 应用窗口标题栏 | `未命名 - MD编辑器 v7.1.0` |
 | 版本号（4 处需同步） | `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `Cargo.lock` |
 
 ### 版本号规则
@@ -76,6 +77,7 @@ npm run build:nsis       # 仅生成 NSIS 安装包
 | 7.0.0 | **新增 Word 转 MD 文档**：文件菜单一键导入 `.docx` → 带大纲/图片/表格的 Markdown；Rust 后端解压 docx 并预处理 document.xml（剥离 `mc:AlternateContent` 与 `wpc:wpc` 画布外壳，规避 mammoth 直接子级匹配丢图），前端 mammoth.js 解析 + turndown.js 转 Markdown，图片落盘 `image/` 相对引用，表格转 GFM 管道表格；vendor 内置 mammoth/turndown 懒加载，转换全程本地无 AI 无联网 |
 | 7.0.1 | **Word 转 MD 增加转换进度提示**：大文档解析耗时，转换期间居中显示三阶段提示（加载组件 → 解析转换 → 写入文件，带旋转指示器），阶段间让出主线程保证提示先绘制，转换完成/失败自动隐藏 |
 | 7.0.2 | **新增手动检测更新菜单**：帮助菜单新增「检测更新…」，联网查询 GitHub 最新 Release；结果必反馈（已是最新 / 发现新版弹提示条 / 网络失败提示原因），发现新版时清除"忽略此版本"标记强制提示，与自动检测共用持久化状态 |
+| 7.1.0 | **新增 MD 导出 Word 文档**：文件菜单「导出为 Word 文档…」，marked AST → docx 库本地生成（标题/粗斜删/链接/嵌套列表+任务列表/GFM 表格/图片嵌入/代码块/引用块/分割线），图片经 `read_image_bytes` 按原尺寸嵌入，A4 + 中文宋体默认样式；与 Word 转 MD 完全对称（同一进度提示、复用既有命令零新增 Rust 依赖）；修复 CommonMark flanking 规则导致中文「**加粗：**后接正文」解析为字面星号的往返差异（run 层补解析，内容零污染）；真实文档往返测试：段落 107=107、表格 3=3、图片 6=6、字符种类 663/663 零缺失 |
 
 ## v6.0.1 外链修复详情
 
@@ -99,6 +101,7 @@ npm run build:nsis       # 仅生成 NSIS 安装包
 - marked 18（Markdown 解析，内置）
 - mammoth 1.10（Word docx → HTML 解析，内置 `renderer/vendor/`，仅导入 Word 时懒加载）
 - turndown 7（HTML → Markdown 转换，内置 `renderer/vendor/`，仅导入 Word 时懒加载）
+- docx 9（Markdown → Word docx 生成，内置 `renderer/vendor/`，仅导出 Word 时懒加载）
 - mermaid 11（流程图渲染，懒加载，内置 `renderer/vendor/`）
 - highlight.js 11（语法高亮，懒加载，内置 `renderer/vendor/`）
 - encoding_rs（多编码读写，Rust 原生）
@@ -123,10 +126,11 @@ md-editor/
 │   ├── index.html         # 主页面
 │   ├── app.js             # 应用主逻辑（编辑/预览/查找/外链拦截）
 │   ├── docx-import.js     # Word 转 MD 转换模块（mammoth + turndown，v7.0.0）
+│   ├── md-export-docx.js  # MD 导出 Word 转换模块（marked AST + docx 库，v7.1.0）
 │   ├── frontend-bridge.js # 前后端桥接（Tauri invoke 封装）
 │   ├── styles.css         # 明暗双主题样式
 │   ├── lazy-loader.js     # 按需懒加载器
-│   └── vendor/            # 内置第三方库（marked / mermaid / highlight / mammoth / turndown）
+│   └── vendor/            # 内置第三方库（marked / mermaid / highlight / mammoth / turndown / docx）
 ├── src-tauri/             # Rust 后端
 │   ├── src/
 │   │   ├── main.rs        # 入口

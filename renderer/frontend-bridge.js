@@ -66,6 +66,9 @@
     saveImportImage:   (args) => call('save_import_image', args),
     writeImportedDocx: (path, content) => call('import_docx_write', { path, content }),
 
+    // MD 导出 Word 文档:保存对话框选 .docx 路径 + 二进制写盘(base64)
+    exportDocxSave: (defaultName, docxB64) => call('export_docx_save', { defaultName, docxB64 }),
+
     onMenuCommand:   (cb) => {
       if (!T || !T.event) return;
       const on = (evt, k) => T.event.listen(evt, () => cb(k));

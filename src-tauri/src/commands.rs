@@ -393,6 +393,35 @@ pub fn export_pdf(window: WebviewWindow, default_name: String) -> FileResult {
     }
 }
 
+// ---------- MD 导出 Word 文档 ----------
+
+/// 保存对话框选择 .docx 输出路径，前端生成的 docx（base64）解码后写盘。
+/// 与 export_pdf 同模式：对话框 + 结果统一走 FileResult。
+#[tauri::command]
+pub fn export_docx_save(window: WebviewWindow, default_name: String, docx_b64: String) -> FileResult {
+    use tauri_plugin_dialog::DialogExt;
+    let name = if default_name.trim().is_empty() { "文档.docx".to_string() } else { default_name };
+    let picked = window.dialog().file()
+        .add_filter("Word 文档", &["docx"])
+        .set_file_name(&name)
+        .blocking_save_file();
+    let path = match picked {
+        Some(p) => match p.into_path() {
+            Ok(pb) => pb.to_string_lossy().to_string(),
+            Err(_) => return FileResult { canceled: true, saved: false, path: None, fileName: None, content: None, encoding: None, bom: None, error: None },
+        },
+        None => return FileResult { canceled: true, saved: false, path: None, fileName: None, content: None, encoding: None, bom: None, error: None },
+    };
+    use base64::Engine as _;
+    match base64::engine::general_purpose::STANDARD.decode(&docx_b64) {
+        Ok(bytes) => match fs::write(&path, &bytes) {
+            Ok(_) => FileResult { canceled: false, saved: true, path: Some(path.clone()), fileName: Some(basename(&path)), content: None, encoding: None, bom: None, error: None },
+            Err(e) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(e.to_string()) },
+        },
+        Err(e) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(format!("docx 数据解码失败: {}", e)) },
+    }
+}
+
 // ---------- 窗口 ----------
 
 #[tauri::command]
