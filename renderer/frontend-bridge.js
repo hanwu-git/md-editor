@@ -61,6 +61,11 @@
     // 外链通过系统默认浏览器打开（v6.0.1）：避免 WebView2 应用内导航
     openExternal:     (url) => call('open_external', { url }),
 
+    // Word 转 MD 文档(v7.0.0):选 docx+输出路径+预处理重打包 / 图片落盘 / 结果写盘
+    importDocxPick:    () => call('import_docx_pick'),
+    saveImportImage:   (args) => call('save_import_image', args),
+    writeImportedDocx: (path, content) => call('import_docx_write', { path, content }),
+
     onMenuCommand:   (cb) => {
       if (!T || !T.event) return;
       const on = (evt, k) => T.event.listen(evt, () => cb(k));

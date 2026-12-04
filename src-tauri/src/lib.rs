@@ -1,4 +1,5 @@
 mod commands;
+mod docx_import;
 mod fs_io;
 mod recent;
 
@@ -80,6 +81,9 @@ pub fn run() {
             commands::clear_default_md_assoc,
             commands::read_image_bytes,
             commands::open_external,
+            docx_import::import_docx_pick,
+            docx_import::save_import_image,
+            docx_import::import_docx_write,
         ])
         .setup(move |app| {
             BOOT_T0.get_or_init(std::time::Instant::now);

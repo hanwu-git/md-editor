@@ -144,7 +144,7 @@ pub fn dialog_open_recent(app: AppHandle, path: String) -> FileResult {
     }
 }
 
-fn save_bytes(app: &AppHandle, path: String, content: &str, encoding: &str, bom: bool) -> FileResult {
+pub(crate) fn save_bytes(app: &AppHandle, path: String, content: &str, encoding: &str, bom: bool) -> FileResult {
     let enc = fs_io::normalize_encoding(encoding);
     let bytes = fs_io::encode_bytes(content, &enc, bom);
     match fs::write(&path, &bytes) {

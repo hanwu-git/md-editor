@@ -1,7 +1,7 @@
 [package]
 name = "md-editor"
 description = "MD编辑器 - 本地 Markdown 编辑器 (Tauri 重构版)"
-version = "6.1.2"
+version = "7.0.1"
 authors = ["hanwu"]
 edition = "2021"
 
@@ -28,6 +28,9 @@ arboard = "3"
 winreg = "0.55"
 webview2-com = "0.38"
 windows-core = "0.61"
+# Word 转 MD(v7.0.0):docx 解压/重打包 + 结果 base64 编码
+zip = { version = "2", default-features = false, features = ["deflate"] }
+base64 = "0.22"
 
 [profile.release]
 panic = "abort"

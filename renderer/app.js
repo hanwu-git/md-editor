@@ -1375,6 +1375,42 @@
     }
   }
 
+  // Word 转 MD 文档(v7.0.0):后端选 docx+输出路径+XML 预处理 → 前端 mammoth/turndown
+  // 本地转换(图片落盘 image/)→ 写盘 → 复用打开流程载入新标签页。全程本地、不联网。
+  // 大文档解析耗时(v7.0.1):居中提示转换进度,阶段间让出主线程保证提示先绘制
+  async function importWordToMd() {
+    if (!window.mdAPI || !window.__docxImport) return;
+    const toast = $('convert-toast');
+    const text = $('convert-text');
+    const stage = (msg) => {
+      if (text) text.textContent = msg;
+      toast.classList.remove('hidden');
+      // 让出主线程,确保提示先绘制再进入耗时的同步解析
+      return new Promise((r) => setTimeout(r, 50));
+    };
+    try {
+      const pick = await mdAPI.importDocxPick();
+      if (!pick || pick.canceled) return;
+      if (pick.error) { alert('Word 转 MD 失败：' + pick.error); return; }
+      await stage('正在加载转换组件…');
+      await window.__docxImport.ensureLibs();
+      await stage('正在解析 Word 文档并转换（图片落盘中）…');
+      const md = await window.__docxImport.convert(pick.docxB64, pick.mdPath);
+      await stage('正在写入文件…');
+      const wres = await mdAPI.writeImportedDocx(pick.mdPath, md);
+      if (wres && wres.error) { alert('写入失败：' + wres.error); return; }
+      const res = await mdAPI.openRecent(pick.mdPath);
+      if (res && !res.canceled && !res.error) {
+        addOrActivateTab(res.path, res.fileName, res.content, res.encoding, res.bom);
+        addRecent(res.path);
+      }
+    } catch (e) {
+      alert('Word 转 MD 失败：' + (e && e.message ? e.message : e));
+    } finally {
+      toast.classList.add('hidden');
+    }
+  }
+
   function markDirty(d) {
     state.dirty = d;
     const t = curTab();
@@ -1455,6 +1491,7 @@
         { label: '保存', acc: 'Ctrl+S', action: () => saveFile() },
         { label: '另存为…', acc: 'Ctrl+Shift+S', action: () => saveFileAs() },
         { label: '导出 PDF…', acc: 'Ctrl+P', action: () => exportPdf() },
+        { label: 'Word 转 MD 文档…', action: () => importWordToMd() },
         { type: 'sep' },
         { label: '最近打开的文件', sub: true, recent: true },
         { type: 'sep' },
