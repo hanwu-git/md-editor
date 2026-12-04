@@ -1531,7 +1531,8 @@
         { label: '深色', action: () => applyTheme('dark') }
       ],
       '帮助': [
-        { label: `关于 MD编辑器`, action: () => showAbout() }
+        { label: `关于 MD编辑器`, action: () => showAbout() },
+        { label: '检测更新…', action: () => checkUpdateManual() }
       ]
     };
 
@@ -2001,6 +2002,46 @@
       showUpdateBar(tag, rel.html_url || 'https://github.com/hanwu-git/md-editor/releases/latest');
     } catch (_) {
       // 无网络 / 超时 / DNS 失败：静默忽略，不打扰用户
+    }
+  }
+
+  // ============ 手动检测更新(v7.0.2) ============
+  // 帮助菜单「检测更新…」入口：与自动检测相反，结果必须反馈给用户——
+  // 已是最新 / 发现新版 / 网络失败均有明确提示；发现新版时清除忽略标记强制弹出提示条
+  let checkingUpdate = false;
+  async function checkUpdateManual() {
+    if (checkingUpdate) { alert('正在检测更新，请稍候…'); return; }
+    if (!state.version) { alert('版本信息尚未就绪，请稍后再试'); return; }
+    checkingUpdate = true;
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      const res = await fetch('https://api.github.com/repos/hanwu-git/md-editor/releases/latest', {
+        signal: ctl.signal,
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github+json' }
+      });
+      clearTimeout(timer);
+      if (!res.ok) { alert(`检测更新失败（GitHub 返回 ${res.status}），请稍后再试`); return; }
+      const rel = await res.json();
+      const tag = String((rel && rel.tag_name) || '').replace(/^v/i, '');
+      if (!tag) { alert('检测更新失败：未获取到版本信息'); return; }
+      // 记录检测状态（与自动检测共用同一存储键）
+      try {
+        localStorage.setItem('md-latest-version', tag);
+        localStorage.setItem('md-latest-check', String(Date.now()));
+      } catch (_) {}
+      if (!isNewerVer(tag, state.version)) {
+        alert(`当前已是最新版本 v${state.version}`);
+        return;
+      }
+      // 发现新版本：手动触发属用户主动行为，清除"忽略此版本"标记强制提示
+      try { localStorage.removeItem('md-skip-update'); } catch (_) {}
+      showUpdateBar(tag, rel.html_url || 'https://github.com/hanwu-git/md-editor/releases/latest');
+    } catch (_) {
+      alert('检测更新失败：无法连接 GitHub，请检查网络后重试');
+    } finally {
+      checkingUpdate = false;
     }
   }
 
