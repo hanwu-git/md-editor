@@ -655,6 +655,11 @@
     });
   }
 
+  // 代码高亮结果缓存（v7.1.0 性能修复）：innerHTML 全量替换后 data-highlighted 标记随 DOM 丢失，
+  // 原实现每次 renderAll 全量重新高亮所有代码块；改为按 语言+源码 缓存高亮 HTML，命中直接回填
+  const hlCache = new Map();
+  const HL_CACHE_MAX = 400;
+
   function highlightCodeBlocks() {
     const blocks = preview.querySelectorAll('pre code:not([data-highlighted])');
     if (!blocks.length) return;
@@ -662,7 +667,16 @@
       if (!hljs) return; // 全部源失败 → 降级跳过，不做高亮
       try {
         blocks.forEach((block) => {
-          hljs.highlightElement(block);
+          const lang = (block.className.match(/language-([\w+-]+)/) || [])[1] || '';
+          const key = lang + '\u0001' + block.textContent;
+          if (hlCache.has(key)) {
+            block.innerHTML = hlCache.get(key);
+          } else {
+            hljs.highlightElement(block);
+            hlCache.set(key, block.innerHTML);
+            if (hlCache.size > HL_CACHE_MAX) hlCache.clear();
+          }
+          block.classList.add('hljs');      // 缓存命中路径不走 highlightElement，需补 class
           block.dataset.highlighted = '1';
         });
       } catch (e) {
@@ -671,9 +685,44 @@
     });
   }
 
+  // Mermaid 渲染结果缓存（v7.1.0 性能修复）：innerHTML 全量替换后所有节点是全新的，
+  // 原实现每次 renderAll 都对全部图重新 run（单块几十~几百 ms，多图文档冻结主线程 1~3 秒）。
+  // 改为：源码+主题作 key 缓存渲染结果，重渲染时命中直接回填，只真正渲染新增/修改的图
+  const mermaidCache = new Map();            // key: theme\u0001src → svg HTML / 错误框 HTML
+  const MERMAID_CACHE_MAX = 300;
+  const MERMAID_SVG_USE = new Map();         // 同源图回填多份时给 svg id 加后缀，避免内部引用冲突
+  function clearMermaidCache() { mermaidCache.clear(); MERMAID_SVG_USE.clear(); }
+
+  // 同一源码的图在文档中出现多份时，回填同一份缓存 svg 会导致内部 id/url(#)/href 冲突 → 加序号后缀
+  function dedupeSvgIds(html, srcKey) {
+    const n = (MERMAID_SVG_USE.get(srcKey) || 0) + 1;
+    MERMAID_SVG_USE.set(srcKey, n);
+    if (n === 1) return html;
+    const suf = '-u' + n;
+    return html
+      .replace(/id="([^"]+)"/g, 'id="$1' + suf + '"')
+      .replace(/url\(#([^)]+)\)/g, 'url(#$1' + suf + ')')
+      .replace(/href="#([^"]+)"/g, 'href="#$1' + suf + '"');
+  }
+
   async function renderMermaid() {
     const nodes = Array.from(preview.querySelectorAll('pre.mermaid'));
     if (!nodes.length) return; // 无 mermaid 节点 → 不触碰 3.4MB 依赖
+    // 先取全部源码（run 之后 textContent 会变成 svg 内容，不能再作 key）
+    const srcs = nodes.map((n) => n.dataset.mermaid || n.textContent || '');
+    // 命中缓存直接回填，只收集真正需要渲染的节点
+    const pending = [];
+    const pendingSrc = [];
+    nodes.forEach((n, i) => {
+      const key = state.theme + '\u0001' + srcs[i];
+      if (mermaidCache.has(key)) {
+        n.innerHTML = dedupeSvgIds(mermaidCache.get(key), srcs[i]);
+      } else {
+        pending.push(n);
+        pendingSrc.push(srcs[i]);
+      }
+    });
+    if (!pending.length) return; // 全部命中缓存 → 零渲染开销
     let runError = null;
     try {
       const mmd = await window.__lazyLoader.ensureMermaid(() => {
@@ -686,20 +735,23 @@
       // 渲染完成后恢复原值，SVG 随全局缩放（矢量无损）
       const gz = zoomPct / 100;
       const invZoom = gz === 1 ? null : String(1 / gz);
-      const savedZoom = nodes.map((n) => { const z = n.style.zoom; if (invZoom !== null) n.style.zoom = invZoom; return z; });
+      const savedZoom = pending.map((n) => { const z = n.style.zoom; if (invZoom !== null) n.style.zoom = invZoom; return z; });
       try {
-        await mmd.run({ nodes });
+        await mmd.run({ nodes: pending });
       } finally {
-        nodes.forEach((n, i) => { n.style.zoom = savedZoom[i]; });
+        pending.forEach((n, i) => { n.style.zoom = savedZoom[i]; });
       }
     } catch (e) {
       runError = e;
       console.error('Mermaid run error:', e);
     }
-    // 兜底检查：渲染失败的节点显示源码 + 具体错误信息
-    nodes.forEach((node) => {
-      if (!node.querySelector('svg')) {
-        const raw = node.dataset.mermaid || node.textContent || '';
+    // 兜底检查：渲染失败的节点显示源码 + 具体错误信息（结果一并入缓存，避免重复失败重渲染）
+    pending.forEach((node, i) => {
+      const key = state.theme + '\u0001' + pendingSrc[i];
+      if (node.querySelector('svg')) {
+        mermaidCache.set(key, node.innerHTML);
+      } else {
+        const raw = pendingSrc[i];
         // 尝试提取 mermaid 自带的错误文本
         const builtInErr = node.querySelector('.error-text, .mermaid-error-text, [class*="error"]');
         let detail = '';
@@ -710,9 +762,13 @@
         errBox.innerHTML =
           `<div class="err-msg">Mermaid 渲染失败${detail ? '：' + escapeHtml(detail) : ''}</div>` +
           `<pre>${escapeHtml(raw)}</pre>`;
+        const cached = errBox.innerHTML;
         node.replaceWith(errBox);
+        mermaidCache.set(key, cached);
       }
     });
+    // 缓存上限：超出即整体清空（文档级内存控制，避免大文档长期驻留）
+    if (mermaidCache.size > MERMAID_CACHE_MAX) clearMermaidCache();
   }
 
   function escapeHtml(s) {
@@ -724,8 +780,13 @@
   }
 
   // ============ 行号 ============
+  // 增量更新（v7.1.0 性能修复）：打字中绝大多数按键不改变行数，缓存行数后直接跳过，
+  // 避免「每键全量重建行号 DOM」拖慢输入法响应（此前复杂文档拼音卡顿的主因之一）
+  let lastLineCount = -1;
   function updateLineNumbers() {
     const count = editor.value.split('\n').length;
+    if (count === lastLineCount) return;
+    lastLineCount = count;
     let html = '';
     for (let i = 1; i <= count; i++) html += i + '<br>';
     lineNums.innerHTML = html;
@@ -1025,6 +1086,7 @@
       try { m.initialize({ startOnLoad: false, theme: theme === 'dark' ? 'dark' : 'default', securityLevel: 'strict',
         fontFamily: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif' }); } catch (e) {}
     }
+    clearMermaidCache(); // 缓存 key 含主题，切换主题仍清空确保全量按新主题重渲染
     renderAll();
   }
 
@@ -2124,10 +2186,30 @@
   });
 
   // ============ 编辑器事件 ============
+  // 光标信息防抖（v7.1.0 性能修复）：updateCursorInfo 的 substring+split 是 O(n) 全前缀复制，
+  // 大文档每键两次开销明显；移出 input 同步链，100ms 防抖更新（点击/导航仍即时）
+  let cursorTimer = null;
+  function scheduleCursorInfo() {
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(updateCursorInfo, 100);
+  }
+
+  // IME 组合状态（v7.1.0 性能修复）：拼音组合期间每个字母都是 input 事件，
+  // 组合期间不触发预览跳转联动；渲染防抖也延后到组合结束，避免候选窗被全量渲染冻结
+  let composing = false;
+  editor.addEventListener('compositionstart', () => { composing = true; });
+  editor.addEventListener('compositionend', () => {
+    composing = false;
+    scheduleRender();      // 组合结束（选字完成）立即排队渲染
+    scheduleJumpEditor();
+    scheduleCursorInfo();
+  });
+
   editor.addEventListener('input', () => {
     markDirty(true);
+    if (composing) return;  // 组合期间：仅标记脏，不渲染/不跳转/不更新行列
     scheduleRender();
-    updateCursorInfo();
+    scheduleCursorInfo();
   });
   editor.addEventListener('scroll', () => {
     lineNums.scrollTop = editor.scrollTop;
@@ -2149,8 +2231,14 @@
 
   // ---- 双向精确跳转事件 ----
   // 左侧编辑区：按光标/选择位置驱动右侧滚动并高亮对应预览块
+  // keyup 的行列/跳转改为防抖（拼音选字、方向键导航时每键 O(n) 扫描预览 DOM）
   editor.addEventListener('click', scheduleJumpEditor);
-  editor.addEventListener('keyup', scheduleJumpEditor);
+  editor.addEventListener('keyup', (e) => {
+    if (composing) return;
+    scheduleCursorInfo();
+    // 仅导航/控制键立即跳转联动；字符键靠 input 事件触发的 220ms 防抖（见下）
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'PageUp' || e.key === 'PageDown') scheduleJumpEditor();
+  });
   editor.addEventListener('input', scheduleJumpEditor);
   // 右侧预览：双击某块 → 左侧选中并滚动到对应源码行，落位高度跟随点击点在预览中的相对位置
   preview.addEventListener('dblclick', (e) => {
