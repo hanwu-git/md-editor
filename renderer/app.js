@@ -310,6 +310,9 @@
   }
 
   // 左侧光标位置 → 右侧滚动到最近的预览块并高亮（toTop=true 时置顶，用于大纲跳转）
+  // v7.1.2 修复：跳转滚动预览会触发 preview scroll 事件 → 反向联动滚动编辑器 →
+  // WebView2 强制中断正在进行的 IME 拼音组合（表现为表格中打字"第一个字母变成第二个"）。
+  // 与 jumpPreviewToSource 相同模式：锁住一帧同步，切断「跳转滚动 → 反向联动」链
   function jumpEditorToPreview(toTop) {
     if (!previewVisible()) return;
     const pos = editor.selectionStart;
@@ -318,9 +321,11 @@
       if (Number(e.dataset.srcPos) <= pos) best = e; else break;
     }
     if (best) {
+      scrollSyncLock = true;
       flashEl(best);
       if (toTop) best.scrollIntoView({ block: 'start', behavior: 'auto' });
       else best.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      requestAnimationFrame(() => { scrollSyncLock = false; });
     }
   }
 
@@ -372,6 +377,9 @@
 
   function renderAll() {
     const t0 = performance.now();
+    // IME 组合保护（v7.1.2）：compositionend 排队的渲染可能落进下一个字的组合期，
+    // 表格大块渲染 + 联动滚动会打断组合导致按键错序 → 组合中顺延重试
+    if (composing) { renderTimer = setTimeout(renderAll, 300); return; }
     const src = editor.value;
     srcLineStarts = buildLineStarts(src);
     let html;
@@ -2201,8 +2209,7 @@
   editor.addEventListener('compositionend', () => {
     composing = false;
     scheduleRender();      // 组合结束（选字完成）立即排队渲染
-    scheduleJumpEditor();
-    scheduleCursorInfo();
+    scheduleCursorInfo();  // 不再触发跳转联动：选字后 220ms 拽预览会反向滚动编辑器，打断下一字组合（v7.1.2）
   });
 
   editor.addEventListener('input', () => {
@@ -2220,9 +2227,10 @@
     }
   });
   preview.addEventListener('scroll', () => {
-    if (state.syncScroll && !scrollSyncLock) {
+    // v7.1.2：IME 组合中禁止反向联动滚动编辑器（滚动会强制中断拼音组合）
+    if (composing || (state.syncScroll && !scrollSyncLock)) {
       scrollSyncLock = true;
-      syncScrollByRatio(preview, editor);
+      if (state.syncScroll && !composing) syncScrollByRatio(preview, editor);
       requestAnimationFrame(() => { scrollSyncLock = false; });
     }
   });
@@ -2231,15 +2239,15 @@
 
   // ---- 双向精确跳转事件 ----
   // 左侧编辑区：按光标/选择位置驱动右侧滚动并高亮对应预览块
-  // keyup 的行列/跳转改为防抖（拼音选字、方向键导航时每键 O(n) 扫描预览 DOM）
+  // v7.1.2：input（打字）不再触发跳转联动——打字时光标就在刚输入处，跳转无定位意义，
+  // 且联动滚动会打断表格中的 IME 组合（第一个字母变第二个的根因）；定位靠点击/导航键/大纲
   editor.addEventListener('click', scheduleJumpEditor);
   editor.addEventListener('keyup', (e) => {
     if (composing) return;
     scheduleCursorInfo();
-    // 仅导航/控制键立即跳转联动；字符键靠 input 事件触发的 220ms 防抖（见下）
+    // 仅导航/控制键立即跳转联动；打字由 input 事件驱动，不再拽预览
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'PageUp' || e.key === 'PageDown') scheduleJumpEditor();
   });
-  editor.addEventListener('input', scheduleJumpEditor);
   // 右侧预览：双击某块 → 左侧选中并滚动到对应源码行，落位高度跟随点击点在预览中的相对位置
   preview.addEventListener('dblclick', (e) => {
     const el = e.target && e.target.closest ? e.target.closest('[data-src-pos]') : null;
