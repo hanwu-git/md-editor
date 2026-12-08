@@ -170,13 +170,25 @@
     return out;
   }
 
-  // 单个块级段落构建器:prefixRun 用于任务列表状态字符
-  function para(t, docPath, extra, prefixRun) {
+  // 单个块级段落构建器:prefixRun 用于任务列表状态字符,styleBase 供表格/标题做 run 级样式(size/color/bold)
+  function para(t, docPath, extra, prefixRun, styleBase) {
     var D = window.docx;
-    return inlineRuns(t.tokens || [], docPath, {}).then(function (runs) {
+    return inlineRuns(t.tokens || [], docPath, styleBase || {}).then(function (runs) {
       if (prefixRun) runs = [prefixRun].concat(runs);
       return new D.Paragraph(Object.assign({ children: runs }, extra || {}));
     });
+  }
+
+  // 正文段落标准样式(v7.1.4 方案3 无损项):两端对齐、首行缩进 2 字符(480 twips @12pt)、
+  // 段后 6pt、1.5 倍行距、孤行控制关。仅顶层正文段落使用;列表/表格/引用/代码保持各自布局。
+  // 枚举用字面量('justified'/'auto'),与 docx 库 AlignmentType/LineRuleType 值一致,避免顶层引用未加载的库。
+  function bodyExtra() {
+    return {
+      alignment: 'justified',
+      indent: { firstLine: 480 },
+      spacing: { after: 120, line: 360, lineRule: 'auto' },
+      widowControl: false
+    };
   }
 
   // 列表:numbering config 收集器(每个有序列表分配一个 reference)
@@ -254,15 +266,107 @@
     }));
   }
 
-  function tableBlock(t, docPath) {
+  // ============ Mermaid → PNG(v7.1.4:导出时把流程图渲染为图片嵌入,不再输出源码文本) ============
+  // 固定 default 主题:Word 交付物为白底,dark 主题色块不适合正式文档
+  function ensureMermaidLib() {
+    if (window.mermaid) {
+      // 编辑器可能已按预览配置(strict+htmlLabels)初始化过,导出前强制重设为画布安全配置
+      window.mermaid.initialize(mermaidExportConfig());
+      return Promise.resolve();
+    }
+    return injectScript('vendor/mermaid.min.js').then(function () {
+      if (!window.mermaid) throw new Error('mermaid 库加载失败');
+      window.mermaid.initialize(mermaidExportConfig());
+    });
+  }
+  function mermaidExportConfig() {
+    return {
+      startOnLoad: false,
+      theme: 'default',
+      securityLevel: 'loose',
+      fontFamily: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+      // 关闭 htmlLabels:避免 SVG 含 foreignObject(Chromium canvas 拒绝绘制含 foreignObject 的 SVG,否则导出空白)
+      flowchart: { htmlLabels: false },
+      htmlLabels: false
+    };
+  }
+
+  // SVG 文本 → PNG(2x 分辨率渲染保证清晰度);返回 { bytes, w, h } 显示逻辑尺寸(≤6 英寸宽)
+  function svgToPngBytes(svgText) {
+    var m = svgText.match(/viewBox="([^"]+)"/);
+    var w = 800, h = 600;
+    if (m) {
+      var p = m[1].trim().split(/\s+/).map(Number);
+      if (p.length === 4 && p[2] > 0 && p[3] > 0) { w = Math.round(p[2]); h = Math.round(p[3]); }
+    }
+    // 显式宽高:无 width 属性的 SVG 在 Chromium 里 naturalWidth 可能为 0
+    if (!/width="[\d.]+"/.test(svgText.slice(0, 400))) {
+      svgText = svgText.replace('<svg', '<svg width="' + w + '" height="' + h + '"');
+    }
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var iw = img.naturalWidth || w, ih = img.naturalHeight || h;
+          var scale = 2;  // 2x 渲染,Word 内按逻辑尺寸显示(矢量级清晰)
+          var cw = Math.min(Math.round(iw * scale), 3200), ch = Math.round(ih * cw / iw);
+          var c = document.createElement('canvas');
+          c.width = cw; c.height = ch;
+          c.getContext('2d').drawImage(img, 0, 0, cw, ch);
+          c.toBlob(function (blob) {
+            if (!blob) { resolve(null); return; }
+            blob.arrayBuffer().then(function (ab) {
+              // Word 内显示尺寸:宽 ≤ 576px(6 英寸 @96dpi),等比
+              var dw = Math.min(iw, 576), dh = Math.round(ih * dw / iw);
+              resolve({ bytes: new Uint8Array(ab), w: dw, h: dh });
+            }).catch(function () { resolve(null); });
+          }, 'image/png');
+        } catch (e) { resolve(null); }
+      };
+      img.onerror = function () { resolve(null); };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText);
+    });
+  }
+
+  var mermaidSeq = 0;
+  async function mermaidToPng(code) {
+    var r = await window.mermaid.render('mmdexp' + (++mermaidSeq), String(code || ''));
+    var svgText = typeof r === 'string' ? r : (r && r.svg) || '';
+    if (!svgText) return null;
+    return svgToPngBytes(svgText);
+  }
+
+  // 代码块入口:mermaid 块渲染为图片嵌入,其余保持代码块文本;渲染失败兜底输出源码
+  async function codeBlockOrMermaid(t) {
+    if (/^mermaid$/i.test(t.lang || '')) {
+      try {
+        await ensureMermaidLib();
+        var png = await mermaidToPng(t.text);
+        if (png && png.bytes && png.bytes.length) {
+          var D = window.docx;
+          return [new D.Paragraph({
+            alignment: 'center',
+            spacing: { before: 80, after: 80 },
+            children: [new D.ImageRun({ data: png.bytes, transformation: { width: png.w, height: png.h } })]
+          })];
+        }
+      } catch (e) {
+        console.error('Mermaid 导出失败,回退为源码块:', e);
+      }
+    }
+    return codeBlocks(t);
+  }
+
+  function tableBlock(t, docPath, formal) {
     var D = window.docx;
+    var sz = formal ? { size: 18 } : {};  // 正式格式:表格内容小五 9pt
     function cell(cell, isHeader, align) {
       var alignExtra = {};
       if (align === 'center') alignExtra.alignment = D.AlignmentType.CENTER;
       if (align === 'right') alignExtra.alignment = D.AlignmentType.RIGHT;
       var pOp = isHeader
-        ? inlineRuns(cell.tokens || [], docPath, { bold: true }).then(function (runs) { return new D.Paragraph(Object.assign({ children: runs }, alignExtra)); })
-        : para(cell, docPath, alignExtra);
+        ? inlineRuns(cell.tokens || [], docPath, Object.assign({ bold: true }, sz)).then(function (runs) { return new D.Paragraph(Object.assign({ children: runs }, alignExtra)); })
+        : para(cell, docPath, alignExtra, null, sz);
       return pOp.then(function (p) {
         return new D.TableCell({
           children: [p],
@@ -293,13 +397,81 @@
     }));
   }
 
-  function headingBlock(t) {
+  // 标题样式表(正式格式):字号 half-points、加粗、颜色、段前/段后 twips、outlineLevel。
+  // H1-H3 黑色加粗(16/14/12pt);H4/H5 深蓝 #0F4761 不加粗(14pt);H6 兜底 12pt 黑。
+  // 字体宋体(标准第 3 节「标题与正文同字体」;5.1 说明「微软雅黑」与之矛盾,以第 3 节为准)。
+  // 全部写入 styles.xml(defaultStyles.heading1-6),标题段落只挂 pStyle+numPr——真正的样式绑定,
+  // 满足标准第 8 条「styles.xml 里要能查到 w:outlineLvl」
+  var FORMAL_HEADING = {
+    1: { size: 32, bold: true, color: '000000', before: 480, after: 120, outline: 0 },
+    2: { size: 28, bold: true, color: '000000', before: 240, after: 80, outline: 1 },
+    3: { size: 24, bold: true, color: '000000', before: 160, after: 80, outline: 2 },
+    4: { size: 28, bold: false, color: '0F4761', before: 80, after: 40, outline: 3 },
+    5: { size: 28, bold: false, color: '0F4761', before: 80, after: 40, outline: 4 },
+    6: { size: 24, bold: true, color: '000000', before: 80, after: 40, outline: 5 }
+  };
+
+  function formalStyles() {
+    var FONT = { ascii: 'SimSun', hAnsi: 'SimSun', eastAsia: 'SimSun' };
+    var ds = { document: { run: { font: FONT, size: 24 } } };  // 正文小四 12pt,中西文统一宋体
+    [1, 2, 3, 4, 5, 6].forEach(function (lv) {
+      var st = FORMAL_HEADING[lv];
+      ds['heading' + lv] = {
+        run: { size: st.size, bold: st.bold, color: st.color, font: FONT },
+        paragraph: { spacing: { before: st.before, after: st.after }, outlineLevel: st.outline }
+      };
+    });
+    return ds;
+  }
+
+  function headingBlock(t, formal) {
     var D = window.docx;
     var map = ['HEADING_1', 'HEADING_2', 'HEADING_3', 'HEADING_4', 'HEADING_5', 'HEADING_6'];
+    var depth = Math.min(t.depth, 6);
+    if (!formal) {
+      return para(t, null, { heading: D.HeadingLevel[map[depth - 1]], spacing: { before: 240, after: 120 } });
+    }
+    // 正式格式:外观全在样式级(styles.xml),段落只挂 pStyle + 多级编号 1/1.1/1.1.1
     return para(t, null, {
-      heading: D.HeadingLevel[map[Math.min(t.depth, 6) - 1]],
-      spacing: { before: 240, after: 120 }
+      heading: D.HeadingLevel[map[depth - 1]],
+      numbering: { reference: 'hnum', level: Math.min(depth, 5) - 1 }
     });
+  }
+
+  // 标题纯文本(封面主标题用)
+  function headingText(t) {
+    var s = '';
+    (t.tokens || []).forEach(function (x) {
+      if (x.text) s += x.text;
+      else if (x.tokens) s += x.tokens.map(function (y) { return y.text || ''; }).join('');
+    });
+    return s.trim();
+  }
+
+  // 封面(正式格式):若干空行近似垂直居中 + 主标题 28pt 加粗居中 + 副题 14pt + 日期 14pt,分页后进正文。
+  // 编制单位无数据来源,封面由主标题/副题(文件名)/日期组成,可生成后在 Word 中补改
+  function coverBlocks(title, fileName) {
+    var D = window.docx;
+    var d = new Date();
+    var ds = d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+    var out = [];
+    for (var i = 0; i < 7; i++) out.push(new D.Paragraph({ children: [] }));
+    out.push(new D.Paragraph({
+      alignment: 'center',
+      children: [new D.TextRun({ text: title, size: 56, bold: true })]
+    }));
+    out.push(new D.Paragraph({
+      alignment: 'center',
+      spacing: { before: 340, line: 384, lineRule: 'auto' },
+      children: [new D.TextRun({ text: fileName, size: 28 })]
+    }));
+    out.push(new D.Paragraph({
+      alignment: 'center',
+      spacing: { before: 200, line: 360, lineRule: 'auto' },
+      children: [new D.TextRun({ text: ds, size: 28 })]
+    }));
+    out.push(new D.Paragraph({ children: [new D.PageBreak()] }));
+    return out;
   }
 
   // CJK flanking 兼容处理已内联至 run 层(见 rescanCjkEmphasis),导出前无需文本预处理
@@ -308,20 +480,38 @@
    * 导出主流程
    * @param {string} mdText Markdown 全文
    * @param {string|null} docPath 当前文档绝对路径(相对图片基准;null 时图片渲染占位)
+   * @param {boolean} formal 正式格式模式:v7.1.4 标准格式说明——标题多级编号/样式表/封面/表格 9pt
    * @returns {Promise<string>} docx 文件 base64(交后端选路径写盘)
    */
-  function exportDocx(mdText, docPath) {
+  function exportDocx(mdText, docPath, formal) {
     var D = window.docx;
     var tokens = window.marked.lexer(mdText).filter(function (t) { return t.type !== 'space'; });
+    var firstH1Text = null;
+    if (formal) {
+      for (var i = 0; i < tokens.length; i++) {
+        if (tokens[i].type === 'heading' && tokens[i].depth === 1) { firstH1Text = headingText(tokens.splice(i, 1)[0]); break; }
+      }
+    }
     var num = makeNumbering();
+    if (formal) {
+      // 标题多级编号:1 / 1.1 / 1.1.1 …(样式绑定,由 Word 自动生成)
+      num.refs.push({
+        reference: 'hnum',
+        levels: [0, 1, 2, 3, 4].map(function (lv) {
+          var fmt = [];
+          for (var k = 0; k <= lv; k++) fmt.push('%' + (k + 1));
+          return { level: lv, format: 'decimal', text: fmt.join('.') + '.', alignment: 'start', start: 1 };
+        })
+      });
+    }
     var blockOps = tokens.map(function (t) {
       switch (t.type) {
-        case 'heading': return headingBlock(t);
-        case 'paragraph': return para(t, docPath, {});
-        case 'text': return para(t, docPath, {});
+        case 'heading': return headingBlock(t, formal);
+        case 'paragraph': return para(t, docPath, bodyExtra());
+        case 'text': return para(t, docPath, bodyExtra());
         case 'list': return listBlocks(t, docPath, 0, num);
-        case 'table': return tableBlock(t, docPath);
-        case 'code': return codeBlocks(t);
+        case 'table': return tableBlock(t, docPath, formal);
+        case 'code': return codeBlockOrMermaid(t);
         case 'blockquote': return quoteBlocks(t, docPath);
         case 'hr': return hrBlock();
         case 'html': return Promise.resolve([new D.Paragraph({ children: [new D.TextRun({ text: String(t.text || '').replace(/<[^>]*>/g, '') })] })]);
@@ -335,16 +525,42 @@
         if (!a) return;
         if (Array.isArray(a)) children = children.concat(a); else children.push(a);
       });
+      // 封面(仅正式格式;主标题缺失时用文件名兜底)
+      if (formal) {
+        var base = docPath ? docPath.split(/[\\/]/).pop().replace(/\.[^.]+$/, '') : '';
+        if (!base) base = '未命名文档';
+        children = coverBlocks(firstH1Text || base, base).concat(children);
+      }
+      if (!children.length) children = [new D.Paragraph({ text: '' })];
+      // 页面设置:标准第 2 节——A4 纵向,上下 2.54cm/左右 3.17cm,页眉 1.5cm/页脚 1.75cm(twips)
+      // 页脚页码「当前页-总页数」,宋体 9pt 居中
       var doc = new D.Document({
         numbering: { config: num.refs },
-        styles: {
-          default: {
-            document: { run: { font: { ascii: 'Calibri', eastAsia: 'SimSun' }, size: 21 } }  // 五号 10.5pt,中文宋体
-          }
-        },
+        // 正式格式:标准样式级定义(正文宋体小四 + Heading1-6 字号/加粗/颜色/间距/outlineLvl 全写入 styles.xml);
+        // 通用模式:仅文档默认字体字号(标题保持库内置主题样式)
+        styles: formal
+          ? { default: formalStyles() }
+          : {
+              default: {
+                document: { run: { font: { ascii: 'SimSun', hAnsi: 'SimSun', eastAsia: 'SimSun' }, size: 24 } }
+              }
+            },
         sections: [{
-          properties: { page: { size: { width: 11906, height: 16838 } } },  // A4 纵向(twips)
-          children: children.length ? children : [new D.Paragraph({ text: '' })]
+          properties: {
+            page: {
+              size: { width: 11906, height: 16838 },  // A4 纵向
+              margin: { top: 1440, bottom: 1440, left: 1797, right: 1797, header: 850, footer: 992 }
+            }
+          },
+          footers: {
+            default: new D.Footer({
+              children: [new D.Paragraph({
+                alignment: 'center',
+                children: [new D.TextRun({ size: 18, children: [D.PageNumber.CURRENT, '-', D.PageNumber.TOTAL_PAGES] })]
+              })]
+            })
+          },
+          children: children
         }]
       });
       return D.Packer.toBlob(doc);

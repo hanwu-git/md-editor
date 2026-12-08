@@ -1483,12 +1483,13 @@
 
   // MD 导出 Word 文档:marked AST → docx 库生成(base64)→ 后端选路径写盘。
   // 与 importWordToMd 对称,复用同一进度提示;图片按当前文档路径解析相对引用。
-  async function exportWordFile() {
+  // formal=true 为正式格式模式(v7.1.4):标题多级编号、样式表(黑/深蓝)、封面、表格 9pt
+  async function exportWordFile(formal) {
     if (!window.mdAPI || !window.__mdExportWord) return;
     const content = editor.value;
     if (!content.trim()) { alert('当前文档为空，无可导出内容'); return; }
     const tab = curTab();
-    const docPath = (tab && tab.path) || null;
+    const docPath = (tab && tab.filePath) || null;
     let defaultName = '文档.docx';
     if (tab && tab.fileName) {
       defaultName = tab.fileName.replace(/\.(md|markdown|mdown|txt)$/i, '') + '.docx';
@@ -1503,8 +1504,8 @@
     try {
       await stage('正在加载转换组件…');
       await window.__mdExportWord.ensureLibs();
-      await stage('正在生成 Word 文档（图片读取中）…');
-      const docxB64 = await window.__mdExportWord.export(content, docPath);
+      await stage(formal ? '正在生成正式格式 Word 文档（图片读取中）…' : '正在生成 Word 文档（图片读取中）…');
+      const docxB64 = await window.__mdExportWord.export(content, docPath, !!formal);
       await stage('正在写入文件…');
       const r = await mdAPI.exportDocxSave(defaultName, docxB64);
       if (r && r.canceled) return;
@@ -1599,6 +1600,7 @@
         { label: '导出 PDF…', acc: 'Ctrl+P', action: () => exportPdf() },
         { label: 'Word 转 MD 文档…', action: () => importWordToMd() },
         { label: '导出为 Word 文档…', action: () => exportWordFile() },
+        { label: '导出正式格式 Word…', action: () => exportWordFile(true) },
         { type: 'sep' },
         { label: '最近打开的文件', sub: true, recent: true },
         { type: 'sep' },
@@ -1818,6 +1820,12 @@
   function previewVisible() { return state.showPreview && !isTxtFile(); }
 
   function applyViewPrefs() {
+    // 不变式校正（v7.1.3）：仅预览开 ⇒ 预览必须开。否则两个面板同时 display:none 全窗空白。
+    // 矛盾组合可能来自旧版本遗留的 localStorage（两个偏好独立恢复），打开/切换文档时在此兜底
+    if (state.previewOnly && !state.showPreview) {
+      state.showPreview = true;
+      try { localStorage.setItem('md-show-preview', '1'); } catch (e) {}
+    }
     const txt = isTxtFile();
     $('workspace').classList.toggle('no-preview', !previewVisible());
     $('workspace').classList.toggle('preview-only', !txt && state.previewOnly);
