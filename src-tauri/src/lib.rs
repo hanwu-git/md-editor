@@ -70,6 +70,7 @@ pub fn run() {
             commands::view_toggle_fullscreen,
             commands::edit_read_clipboard,
             commands::save_clipboard_image,
+            commands::pick_copy_image,
             commands::export_pdf,
             commands::export_docx_save,
             commands::window_set_title,

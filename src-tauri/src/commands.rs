@@ -312,6 +312,41 @@ pub fn save_clipboard_image(doc_path: String) -> Result<Option<String>, String> 
     Ok(Some(format!("image/{}", name)))
 }
 
+/// 插入本地图片（v8.0.0）：弹原生选图对话框，复制到文档同级 image/ 目录，
+/// 返回 Markdown 相对引用路径（image/文件名）；用户取消返回 Ok(None)。
+/// 与 save_clipboard_image 同一目录规则，粘贴与选文件插入的图片位置一致。
+#[tauri::command]
+pub fn pick_copy_image(window: WebviewWindow, doc_path: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = window.dialog().file()
+        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg"])
+        .add_filter("所有文件", &["*"])
+        .blocking_pick_file();
+    let src = match picked {
+        Some(p) => p.into_path().map_err(|_| "无法解析所选文件路径".to_string())?,
+        None => return Ok(None),
+    };
+
+    let dir = std::path::Path::new(&doc_path)
+        .parent()
+        .ok_or_else(|| "无法定位文档目录".to_string())?
+        .join("image");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 image 目录失败: {}", e))?;
+
+    let base = chrono::Local::now().format("img_%Y%m%d_%H%M%S").to_string();
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png").to_lowercase();
+    let mut path = dir.join(format!("{}.{}", base, ext));
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{}_{}.{}", base, n, ext));
+        n += 1;
+    }
+
+    fs::copy(&src, &path).map_err(|e| format!("复制图片失败: {}", e))?;
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    Ok(Some(format!("image/{}", name)))
+}
+
 // ---------- PDF 导出 ----------
 
 /// 导出预览区为 PDF：前端弹保存对话框选路径后，用 WebView2 原生 PrintToPdf 渲染。

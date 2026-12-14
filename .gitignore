@@ -1,6 +1,7 @@
 # ---- Rust / Tauri 编译缓存 ----
 src-tauri/target/
 target/
+src-tauri/gen/
 
 # ---- Node 依赖 ----
 node_modules/
@@ -12,3 +13,10 @@ Thumbs.db
 
 # ---- 构建产物不入库：exe / 安装包通过 GitHub Releases 发布 ----
 dist/
+_dist_backup/
+.screenshots/
+
+# ---- 本地测试数据与测试生成的图片不入库 ----
+testdata/
+_clone_target/
+docs/image/

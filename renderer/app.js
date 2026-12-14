@@ -812,6 +812,8 @@
     $('status-cursor').textContent = `第 ${line} 行 · 第 ${col} 列 · ${chars.toLocaleString()} 字符`;
     // 光标位置变化 → 同步大纲当前章节（面板展开时滚动定位当前项）
     updateOutlineActive();
+    // 格式工具条按钮状态（只解析当前行，开销与文档长度无关）
+    if (window.mdFormat) window.mdFormat.refreshActive();
   }
 
   // ============ 查找 / 替换 ============
@@ -1623,6 +1625,7 @@
         { label: '仅预览模式', checked: () => state.previewOnly, action: () => togglePreviewOnly() },
         { label: '同步滚动', checked: () => state.syncScroll, action: () => toggleSyncScroll() },
         { label: '自动折行', checked: () => state.wrap, action: () => toggleWrap() },
+        { label: '格式工具条', checked: () => !!(window.mdFormat && window.mdFormat.isVisible()), action: () => { if (window.mdFormat) window.mdFormat.toggleVisible(); } },
         { type: 'sep' },
         // 移除「重新加载」：location.reload() 会丢弃未保存的编辑内容（与 6.0.20 原生菜单保持一致）
         { label: '开发者工具', acc: 'Ctrl+Shift+I', action: () => { if (window.mdAPI) mdAPI.toggleDevTools(); } },
@@ -1829,6 +1832,8 @@
     const txt = isTxtFile();
     $('workspace').classList.toggle('no-preview', !previewVisible());
     $('workspace').classList.toggle('preview-only', !txt && state.previewOnly);
+    // 格式工具条：txt 文档与仅预览模式下隐藏（v8.0.0）
+    if (window.mdFormat) window.mdFormat.applyView({ hidden: txt || state.previewOnly });
     applyWrap();
   }
 
@@ -2288,6 +2293,30 @@
     }
   });
 
+  // ============ 格式工具条（v8.0.0） ============
+  // 按钮 → 标准 Markdown 文本变换；所有插入走 execCommand 并入原生撤销栈
+  function initFormatToolbar() {
+    if (!window.mdFormat) return;
+    window.mdFormat.init({
+      editor: editor,
+      // 任何格式操作后：统一走既有脏标记 + 行号 + 渲染 + 状态栏刷新链路
+      onChange: () => { markDirty(true); updateLineNumbers(); scheduleRender(); updateCursorInfo(); },
+      // 插入本地图片前确保文档已落盘（未保存先另存为，用户取消则放弃插入）
+      ensureDocPath: async () => {
+        let t = curTab();
+        if (!t) return null;
+        if (!t.filePath) {
+          await saveFileAs();
+          t = curTab();
+          if (!t || !t.filePath) return null;
+        }
+        return t.filePath;
+      },
+      // 图片已复制到 image/：与粘贴图片一致，随即自动保存文档
+      onAfterImage: async () => { try { await saveFile(); } catch (e) { /* 保持脏标记，可手动保存 */ } }
+    });
+  }
+
   // ============ 初始化 ============
   function init() {
     // 启动打点：MD_EDIT_BOOT_LOG=1 时上报到 %TEMP%\mdedit-boot.log
@@ -2317,6 +2346,7 @@
     initSearchbar();
     initEncodingPicker();
     initOutline();
+    initFormatToolbar();
 
     // 初始示例内容（不含 mermaid，避免首启触发 3.4MB 懒加载）
     const sample = `# 欢迎使用 MD编辑器
