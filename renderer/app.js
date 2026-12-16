@@ -1463,10 +1463,10 @@
     try {
       const pick = await mdAPI.importDocxPick();
       if (!pick || pick.canceled) return;
-      if (pick.error) { alert('Word 转 MD 失败：' + pick.error); return; }
+      if (pick.error) { alert('导入 Word / WPS 转 MD 失败：' + pick.error); return; }
       await stage('正在加载转换组件…');
       await window.__docxImport.ensureLibs();
-      await stage('正在解析 Word 文档并转换（图片落盘中）…');
+      await stage('正在解析 Word / WPS 文档并转换（图片落盘中）…');
       const md = await window.__docxImport.convert(pick.docxB64, pick.mdPath);
       await stage('正在写入文件…');
       const wres = await mdAPI.writeImportedDocx(pick.mdPath, md);
@@ -1477,7 +1477,7 @@
         addRecent(res.path);
       }
     } catch (e) {
-      alert('Word 转 MD 失败：' + (e && e.message ? e.message : e));
+      alert('导入 Word / WPS 转 MD 失败：' + (e && e.message ? e.message : e));
     } finally {
       toast.classList.add('hidden');
     }
@@ -1506,15 +1506,15 @@
     try {
       await stage('正在加载转换组件…');
       await window.__mdExportWord.ensureLibs();
-      await stage(formal ? '正在生成正式格式 Word 文档（图片读取中）…' : '正在生成 Word 文档（图片读取中）…');
+      await stage(formal ? '正在生成正式格式 Word / WPS 文档（图片读取中）…' : '正在生成 Word / WPS 文档（图片读取中）…');
       const docxB64 = await window.__mdExportWord.export(content, docPath, !!formal);
       await stage('正在写入文件…');
       const r = await mdAPI.exportDocxSave(defaultName, docxB64);
       if (r && r.canceled) return;
-      if (r && r.error) { alert('导出 Word 失败：' + r.error); return; }
-      alert('已导出 Word：\n' + (r && r.path ? r.path : ''));
+      if (r && r.error) { alert('导出 Word / WPS 失败：' + r.error); return; }
+      alert('已导出（Word / WPS 均可直接打开）：\n' + (r && r.path ? r.path : ''));
     } catch (e) {
-      alert('导出 Word 失败：' + (e && e.message ? e.message : e));
+      alert('导出 Word / WPS 失败：' + (e && e.message ? e.message : e));
     } finally {
       toast.classList.add('hidden');
     }
@@ -1600,9 +1600,9 @@
         { label: '保存', acc: 'Ctrl+S', action: () => saveFile() },
         { label: '另存为…', acc: 'Ctrl+Shift+S', action: () => saveFileAs() },
         { label: '导出 PDF…', acc: 'Ctrl+P', action: () => exportPdf() },
-        { label: 'Word 转 MD 文档…', action: () => importWordToMd() },
-        { label: '导出为 Word 文档…', action: () => exportWordFile() },
-        { label: '导出正式格式 Word…', action: () => exportWordFile(true) },
+        { label: '导入 Word / WPS 文档…', action: () => importWordToMd() },
+        { label: '导出为 Word / WPS 文档…', action: () => exportWordFile() },
+        { label: '导出正式格式 Word / WPS…', action: () => exportWordFile(true) },
         { type: 'sep' },
         { label: '最近打开的文件', sub: true, recent: true },
         { type: 'sep' },

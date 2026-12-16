@@ -122,7 +122,7 @@ function check(name, xml, tests) {
     ['页脚页码域', /PAGE/.test(foot) && /NUMPAGES/.test(foot)],
     ['正文宋体(styles.xml,ascii+hAnsi+eastAsia)', /w:ascii="SimSun"/.test(stl) && /w:hAnsi="SimSun"/.test(stl) && /w:eastAsia="SimSun"/.test(stl)],
     ['小四12pt(styles.xml sz=24)', /w:sz w:val="24"/.test(stl)],
-    ['两端对齐', doc.includes('w:val="justified"') || doc.includes('w:val="both"')],
+    ['两端对齐(合法枚举 both,禁止 justified)', doc.includes('w:val="both"') && !doc.includes('w:val="justified"')],
     ['首行缩进480', /w:firstLine="480"/.test(doc)],
     ['1.5倍行距(line=360)', /w:line="360"/.test(doc)],
     ['孤行控制关', /<w:widowControl w:val="0"|<w:widowControl w:val="false"/.test(doc)],

@@ -437,7 +437,7 @@ pub fn export_docx_save(window: WebviewWindow, default_name: String, docx_b64: S
     use tauri_plugin_dialog::DialogExt;
     let name = if default_name.trim().is_empty() { "文档.docx".to_string() } else { default_name };
     let picked = window.dialog().file()
-        .add_filter("Word 文档", &["docx"])
+        .add_filter("Word / WPS 文档 (*.docx)", &["docx"])
         .set_file_name(&name)
         .blocking_save_file();
     let path = match picked {

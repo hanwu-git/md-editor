@@ -181,10 +181,11 @@
 
   // 正文段落标准样式(v7.1.4 方案3 无损项):两端对齐、首行缩进 2 字符(480 twips @12pt)、
   // 段后 6pt、1.5 倍行距、孤行控制关。仅顶层正文段落使用;列表/表格/引用/代码保持各自布局。
-  // 枚举用字面量('justified'/'auto'),与 docx 库 AlignmentType/LineRuleType 值一致,避免顶层引用未加载的库。
+  // 注意:OOXML w:jc 的两端对齐合法值是 "both"(docx 库 AlignmentType.JUSTIFIED),
+  // 写成 "justified" 属于非法枚举,Word/WPS 会判定文件内容无效拒绝打开(v8.0.1 修复)。
   function bodyExtra() {
     return {
-      alignment: 'justified',
+      alignment: 'both',
       indent: { firstLine: 480 },
       spacing: { after: 120, line: 360, lineRule: 'auto' },
       widowControl: false

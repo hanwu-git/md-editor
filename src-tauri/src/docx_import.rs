@@ -47,7 +47,7 @@ pub fn import_docx_pick(window: WebviewWindow) -> ImportPickResult {
     use tauri_plugin_dialog::DialogExt;
 
     let picked = window.dialog().file()
-        .add_filter("Word 文档", &["docx"])
+        .add_filter("Word / WPS 文档 (*.docx)", &["docx"])
         .add_filter("所有文件", &["*"])
         .blocking_pick_file();
     let Some(picked) = picked else { return canceled_result(); };
@@ -55,6 +55,16 @@ pub fn import_docx_pick(window: WebviewWindow) -> ImportPickResult {
         Ok(pb) => pb,
         Err(e) => return ImportPickResult { canceled: false, docx_b64: None, md_path: None, error: Some(format!("无法读取所选文件: {}", e)) },
     };
+
+    // WPS 原生 .wps 与旧版 .doc 是二进制复合格式，无法走现有 zip+XML 管线：直接给出可操作的提示
+    let ext = docx_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if ext == "wps" || ext == "doc" {
+        let hint = if ext == "wps" { "WPS 原生格式（.wps）" } else { "旧版 Word 格式（.doc）" };
+        return ImportPickResult {
+            canceled: false, docx_b64: None, md_path: None,
+            error: Some(format!("所选文件是{}，请先在 WPS 中「另存为」Word 文档（.docx）后再导入", hint)),
+        };
+    }
 
     // 默认输出文件名:同名 .md
     let default_name = docx_path.file_stem()
