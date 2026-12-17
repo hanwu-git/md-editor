@@ -903,6 +903,26 @@
     updateSearchCount();
   }
 
+  // 原文范围查找定位：把命中偏移滚动到编辑区视口居中位置。
+  // 不能依赖 setSelectionRange 的原生滚动：实测 WebView2 下先 focus() 会按旧光标位置
+  // 滚动（常在文末），随后 setSelectionRange 不会把新选区带回视口（v8.0.1 修复）。
+  function scrollEditorToOffset(offset) {
+    const vpH = editor.clientHeight;
+    const padTop = parseFloat(getComputedStyle(editor).paddingTop) || 0;
+    let top = -1;
+    try { top = caretVisualTop(editor, offset); } catch (e) { top = -1; }
+    let target;
+    if (top >= 0) {
+      target = padTop + top - vpH / 2;
+    } else {
+      const lineH = parseFloat(getComputedStyle(editor).lineHeight) || editorLineH || 24;
+      target = lineOf(offset) * lineH - vpH / 2;
+    }
+    const maxTop = Math.max(0, editor.scrollHeight - vpH);
+    editor.scrollTop = Math.max(0, Math.min(maxTop, target));
+    lineNums.scrollTop = editor.scrollTop;
+  }
+
   function renderSearch() {
     if (!search.term) return;
     if (search.scope === 'preview') {
@@ -917,8 +937,9 @@
     }
     if (search.current >= 0 && search.matches[search.current]) {
       const [s, e] = search.matches[search.current];
-      editor.focus();
+      // 不抢焦点（保持查找框焦点，可连续按 Enter/↑↓ 导航）；显式滚动定位到命中处
       editor.setSelectionRange(s, e);
+      scrollEditorToOffset(s);
     }
   }
 
@@ -1047,6 +1068,12 @@
       if (e.key === 'Enter') {
         e.preventDefault();
         e.shiftKey ? searchPrev() : searchNext();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        searchNext();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        searchPrev();
       } else if (e.key === 'Escape') {
         e.preventDefault();
         closeSearch();
@@ -1062,9 +1089,10 @@
         closeSearch();
       }
     });
-    $('search-next').addEventListener('click', () => searchNext());
-    $('search-prev').addEventListener('click', () => searchPrev());
-    $('search-find').addEventListener('click', () => searchNext());
+    // 点击导航按钮后把焦点还给查找框，便于继续用 Enter/↑↓ 连续跳转
+    $('search-next').addEventListener('click', () => { searchNext(); $('search-input').focus(); });
+    $('search-prev').addEventListener('click', () => { searchPrev(); $('search-input').focus(); });
+    $('search-find').addEventListener('click', () => { searchNext(); $('search-input').focus(); });
     $('replace-one').addEventListener('click', () => replaceOne());
     $('replace-all').addEventListener('click', () => replaceAll());
     $('search-close').addEventListener('click', () => closeSearch());
