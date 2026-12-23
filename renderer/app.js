@@ -104,6 +104,14 @@
         el.dataset.loaded = '1';
         return;
       }
+      // 优先走 asset 协议：浏览器原生懒加载/流式读取，避免大文档数百张大图经 IPC+base64 卡死
+      const asset = window.mdAPI.toAssetUrl ? window.mdAPI.toAssetUrl(abs) : null;
+      if (asset) {
+        const img = el.querySelector('img');
+        if (img) img.src = asset;
+        el.dataset.loaded = '1';
+        return;
+      }
       window.mdAPI.readImageBytes(abs).then((bytes) => {
         const img = el.querySelector('img');
         if (img && Array.isArray(bytes) && bytes.length) img.src = dataUrl(bytes, abs);
@@ -136,6 +144,8 @@
       img.dataset.nativeDone = '1';
       img.loading = 'lazy';
       img.decoding = 'async';
+      const asset = window.mdAPI.toAssetUrl ? window.mdAPI.toAssetUrl(abs) : null;
+      if (asset) { img.src = asset; return; }
       const cached = nativeImgCache.get(abs);
       if (cached) { img.src = cached; return; }
       pending.push([img, abs]);
@@ -1489,13 +1499,14 @@
       return new Promise((r) => setTimeout(r, 50));
     };
     try {
+      await stage('正在读取 Word / WPS 文档并提取图片…');
       const pick = await mdAPI.importDocxPick();
       if (!pick || pick.canceled) return;
       if (pick.error) { alert('导入 Word / WPS 转 MD 失败：' + pick.error); return; }
       await stage('正在加载转换组件…');
       await window.__docxImport.ensureLibs();
-      await stage('正在解析 Word / WPS 文档并转换（图片落盘中）…');
-      const md = await window.__docxImport.convert(pick.docxB64, pick.mdPath);
+      await stage('正在解析 Word / WPS 文档并转换…');
+      const md = await window.__docxImport.convert(pick.docxB64, pick.mdPath, pick.images);
       await stage('正在写入文件…');
       const wres = await mdAPI.writeImportedDocx(pick.mdPath, md);
       if (wres && wres.error) { alert('写入失败：' + wres.error); return; }

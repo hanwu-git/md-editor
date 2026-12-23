@@ -59,6 +59,16 @@
     setDefaultMdAssoc:  () => call('set_default_md_assoc'),
     clearDefaultMdAssoc: () => call('clear_default_md_assoc'),
     readImageBytes:   (path) => call('read_image_bytes', { path }),
+    // 本地图片转 asset 协议 URL：WebView 原生流式加载，不经 IPC/base64（大文档图片优化）
+    toAssetUrl: (path) => {
+      if (!path) return null;
+      if (T && T.core && typeof T.core.convertFileSrc === 'function') {
+        try { return T.core.convertFileSrc(path); } catch (e) { return null; }
+      }
+      try {
+        return 'http://asset.localhost/' + encodeURIComponent(String(path).replace(/\\/g, '/'));
+      } catch (e) { return null; }
+    },
 
     // 外链通过系统默认浏览器打开（v6.0.1）：避免 WebView2 应用内导航
     openExternal:     (url) => call('open_external', { url }),

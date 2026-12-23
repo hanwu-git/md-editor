@@ -74,25 +74,24 @@
 
   /**
    * 转换主流程
-   * @param {string} docxB64 后端预处理重打包后的 docx(base64)
-   * @param {string} mdPath  输出 .md 绝对路径(图片落盘到其同级 image/ 目录)
+   * @param {string} docxB64 后端预处理重打包后的 docx 骨架(base64，不含图片)
+   * @param {string} mdPath  输出 .md 绝对路径(保留参数，图片已由后端落盘到其同级 image/ 目录)
+   * @param {string[]} images 后端已落盘的图片相对路径表(下标 = __MDIMG__ 标记序号 - 1)
    * @returns {Promise<string>} Markdown 全文
    */
-  function convert(docxB64, mdPath) {
-    var imgSeq = 0;
-    var extByType = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/bmp': 'bmp' };
-
-    // 图片转换器:字节经后端落盘,md 中引用相对路径(与粘贴图片的 image/ 目录约定一致)
+  function convert(docxB64, mdPath, images) {
+    var imgList = Array.isArray(images) ? images : [];
+    // 大文件优化：图片已由 Rust 侧按文档顺序直接落盘，这里只解析 document.xml 中注入的
+    // __MDIMG_XXXX__ 标记取相对路径，不再把图片字节经 IPC/base64 搬进 WebView
+    // （442MB 文档 + 576 张图片曾因此传输/解码卡死）。
     var imageConverter = mammoth.images.imgElement(function (image) {
-      return image.readAsBase64String().then(function (data) {
-        imgSeq += 1;
-        var ext = extByType[image.contentType] || 'png';
-        return window.mdAPI.saveImportImage({ mdPath: mdPath, dataB64: data, ext: ext, seq: imgSeq })
-          .then(function (rel) {
-            if (!rel) throw new Error('图片落盘失败');
-            return { src: rel };
-          });
-      });
+      var alt = image.altText || '';
+      var m = /^__MDIMG_(\d+)__([\s\S]*)$/.exec(alt);
+      if (m) {
+        var rel = imgList[parseInt(m[1], 10) - 1];
+        return { src: rel || '', alt: m[2] || '' };
+      }
+      return { src: '' };
     });
 
     return mammoth.convertToHtml(
