@@ -15,7 +15,11 @@ vm.createContext(sandbox);
 sandbox.btoa = (s) => Buffer.from(s, 'binary').toString('base64');
 sandbox.Blob = class { constructor(parts) { this._b = Buffer.concat(parts.map(p => typeof p === 'string' ? Buffer.from(p, 'binary') : Buffer.from(p))); } arrayBuffer() { return Promise.resolve(this._b.buffer.slice(this._b.byteOffset, this._b.byteOffset + this._b.byteLength)); } };
 // readImageBytes mock:返回 1x1 png
-sandbox.window.mdAPI = { readImageBytes: () => Promise.resolve(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])) };
+sandbox.window.mdAPI = {
+  readImageBytes: () => Promise.resolve(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])),
+  // 新链路:只返回宽高(不读图片字节);docx 中用占位图片,写盘时由 Rust 替换真实文件
+  imageDimensions: () => Promise.resolve({ w: 800, h: 600 })
+};
 // canvas/Image stub(mermaid→PNG 链路集成测试;真实渲染在浏览器 debug 版验证)
 const PNG_1PX = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 sandbox.Image = class {
@@ -67,6 +71,8 @@ const MD = [
   '',
   '> 引用文字',
   '',
+  '![示意图](image/pic.png)',
+  '',
   '```mermaid',
   'graph TD; A-->B; B-->C;',
   '```',
@@ -107,7 +113,8 @@ function check(name, xml, tests) {
 
 (async () => {
   // ---------- 通用模式 ----------
-  let b64 = await sandbox.window.__mdExportWord.export(MD, null);
+  let res = await sandbox.window.__mdExportWord.export(MD, null);
+  let b64 = res.docxB64;
   let zip = unzip(Buffer.from(b64, 'base64'));
   let doc = zip['word/document.xml'].toString();
   let stl = zip['word/styles.xml'].toString();
@@ -134,7 +141,8 @@ function check(name, xml, tests) {
   ]);
 
   // ---------- 正式格式模式 ----------
-  b64 = await sandbox.window.__mdExportWord.export(MD, 'e:/tmp/测试文档.md', true);
+  res = await sandbox.window.__mdExportWord.export(MD, 'e:/tmp/测试文档.md', true);
+  b64 = res.docxB64;
   zip = unzip(Buffer.from(b64, 'base64'));
   doc = zip['word/document.xml'].toString();
   stl = zip['word/styles.xml'].toString();
@@ -170,5 +178,16 @@ function check(name, xml, tests) {
   // H1 摘入封面后正文不应再有 56 号重复标题:统计 sz=56 出现次数(主标题+副题字号28等)
   const n56 = (doc.match(/w:sz w:val="56"/g) || []).length;
   console.log((n56 === 1 ? 'PASS' : 'WARN') + '  封面主标题唯一性(sz=56 出现 ' + n56 + ' 次)');
+
+  // ---------- 大文件优化：图片只留占位，返回路径映射 ----------
+  const mediaKeys = Object.keys(zip).filter((k) => /^word\/media\/.*\.png$/.test(k));
+  const ph = mediaKeys.map((k) => zip[k]).find((b) => b.slice(0, 21).toString() === '__MDIMG_PLACEHOLDER__');
+  const phSeq = ph ? ph.readUInt32LE(21) : -1;
+  check('图片占位映射', doc, [
+    ['返回图片路径表(1 项)', Array.isArray(res.images) && res.images.length === 1],
+    ['路径解析为绝对路径', /e:\/tmp\/image\/pic\.png$/.test((res.images[0] || {}).path || '')],
+    ['占位图片入 media(序号 1)', phSeq === 1],
+    ['图片按比例缩至 576x432', /cx="5486400"/.test(doc) && /cy="4114800"/.test(doc)]
+  ]);
   console.log('DONE');
 })().catch(e => { console.error('E2E FAILED:', e.message); process.exit(1); });

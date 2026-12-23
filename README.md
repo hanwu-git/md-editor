@@ -1,4 +1,4 @@
-# MD编辑器 v8.0.3
+# MD编辑器 v8.0.4
 
 本地 Markdown 编辑器桌面应用，分屏实时预览、Mermaid 流程图、代码高亮、查找替换、多编码支持、明暗主题、视图开关、多标签页、双向跳转、外链系统浏览器打开、格式工具条（点按钮排版，不用记语法）、Word 转 MD 文档、MD 导出 Word 文档。**完全本地运行，无需联网。**
 
@@ -56,7 +56,7 @@ npm run build:nsis       # 仅生成 NSIS 安装包
 |---|---|
 | 可执行文件名 | `md-editor.exe` |
 | 应用标识 | `com.hanwu.mdeditor` |
-| 应用窗口标题栏 | `未命名 - MD编辑器 v8.0.3` |
+| 应用窗口标题栏 | `未命名 - MD编辑器 v8.0.4` |
 | 版本号（4 处需同步） | `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `Cargo.lock` |
 
 ### 版本号规则
@@ -80,6 +80,7 @@ npm run build:nsis       # 仅生成 NSIS 安装包
 | 7.0.0 | **新增 Word 转 MD 文档**：文件菜单一键导入 `.docx` → 带大纲/图片/表格的 Markdown；Rust 后端解压 docx 并预处理 document.xml（剥离 `mc:AlternateContent` 与 `wpc:wpc` 画布外壳，规避 mammoth 直接子级匹配丢图），前端 mammoth.js 解析 + turndown.js 转 Markdown，图片落盘 `image/` 相对引用，表格转 GFM 管道表格；vendor 内置 mammoth/turndown 懒加载，转换全程本地无 AI 无联网 |
 | 7.0.1 | **Word 转 MD 增加转换进度提示**：大文档解析耗时，转换期间居中显示三阶段提示（加载组件 → 解析转换 → 写入文件，带旋转指示器），阶段间让出主线程保证提示先绘制，转换完成/失败自动隐藏 |
 | 7.0.2 | **新增手动检测更新菜单**：帮助菜单新增「检测更新…」，联网查询 GitHub 最新 Release；结果必反馈（已是最新 / 发现新版弹提示条 / 网络失败提示原因），发现新版时清除"忽略此版本"标记强制提示，与自动检测共用持久化状态 |
+| 8.0.4 | **大文档 MD 导出 Word / PDF 优化**：①MD→Word 不再把图片字节经 IPC/JS 内存搬运，Rust 只流式解析文件头（PNG/GIF/BMP/JPEG）取宽高，docx 骨架中图片为带序号占位，写盘时由后端按占位流式替换磁盘真实图片直接写 zip（419MB 文档约 10 秒完成，含 555 张图校验无残留占位）；②修复 MD→PDF 卡在「正在生成 PDF…」：旧同步命令嵌套消息泵收不到 WebView2 PrintToPdf 完成回调，改为异步命令 + 非阻塞启动 + 回调通道，超时放宽到 10 分钟；③导出 PDF 前强制加载全部懒加载预览图片（558 张约 17 秒）避免漏印空白，打印样式隐藏提示层 |
 | 8.0.3 | **大文档 Word 转 MD 优化（400MB+ 不再卡死）**：①图片改由 Rust 侧按文档顺序直接落盘到输出 `image/` 目录，document.xml 中注入 `__MDIMG_XXXX__` 标记并保留原 alt，前端按标记取路径，不再把 400MB+ 图片经 IPC/base64 搬进 WebView；②重打包跳过 `word/media/*`，zip 以流式文件读取，442MB 文档骨架仅 0.79MB；③预览本地图片改走 Tauri asset 协议（原生懒加载，按需加载，不再并发 IPC 返回字节数组），保留旧 IPC 读取为兜底 |
 | 8.0.2 | **修复查找定位不滚动**：①原文范围查找下一处/上一处时编辑区不自动滚动到命中位置——旧实现先 `editor.focus()` 再 `setSelectionRange`，WebView2 下 focus 按旧光标位置滚动（常停在文末）、setSelectionRange 不再把选区带入视口；改为显式镜像测距滚动，把命中处滚到视口居中（与预览范围一致）；②定位时不再抢走查找框焦点，点击 ↑/↓/查找 按钮后焦点回到查找框；③查找框新增键盘 ↑/↓ 导航（上/下一处，输入法组合期间跳过）；④预览范围滚动原本正常，本次同步补齐键盘 ↑/↓ 导航 |
 | 8.0.1 | **Word ↔ MD 增加 WPS 适配 + 修复导出文档打不开**：①**修复 MD 导出 Word 生成的 docx 无法在 Word/WPS 打开**——正文段落对齐属性误写为非法枚举 `w:jc="justified"`（OOXML 合法值应为 `both`），Word 判定文件内容无效拒绝打开；改为 `both` 后经 Open XML SDK 严格校验零错误；②导入与导出对话框过滤器标注「Word / WPS 文档」；③菜单改为「导入 Word / WPS 文档…」「导出为 Word / WPS 文档…」「导出正式格式 Word / WPS…」（产物为 .docx，Word 与 WPS 均可直接打开）；④选中 WPS 原生 `.wps` 或旧版 `.doc` 时给出明确提示“请先在 WPS 中另存为 .docx 后再导入” |

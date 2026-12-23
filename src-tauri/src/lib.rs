@@ -82,6 +82,7 @@ pub fn run() {
             commands::set_default_md_assoc,
             commands::clear_default_md_assoc,
             commands::read_image_bytes,
+            commands::image_dimensions,
             commands::open_external,
             docx_import::import_docx_pick,
             docx_import::save_import_image,

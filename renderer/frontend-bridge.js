@@ -59,6 +59,8 @@
     setDefaultMdAssoc:  () => call('set_default_md_assoc'),
     clearDefaultMdAssoc: () => call('clear_default_md_assoc'),
     readImageBytes:   (path) => call('read_image_bytes', { path }),
+    // 只解析图片文件头拿宽高(不读/不传图片字节):MD 导出 Word 时算显示尺寸用(大文件优化)
+    imageDimensions:  (path) => call('image_dimensions', { path }),
     // 本地图片转 asset 协议 URL：WebView 原生流式加载，不经 IPC/base64（大文档图片优化）
     toAssetUrl: (path) => {
       if (!path) return null;
@@ -79,7 +81,7 @@
     writeImportedDocx: (path, content) => call('import_docx_write', { path, content }),
 
     // MD 导出 Word 文档:保存对话框选 .docx 路径 + 二进制写盘(base64)
-    exportDocxSave: (defaultName, docxB64) => call('export_docx_save', { defaultName, docxB64 }),
+    exportDocxSave: (defaultName, docxB64, images) => call('export_docx_save', { defaultName, docxB64, images }),
 
     onMenuCommand:   (cb) => {
       if (!T || !T.event) return;

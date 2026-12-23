@@ -2171,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "md-editor"
-version = "8.0.3"
+version = "8.0.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",

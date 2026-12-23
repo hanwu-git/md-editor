@@ -827,7 +827,7 @@ button { cursor: pointer; }
 /* 隐藏应用外壳，只留预览内容；重置全局缩放与滚动裁剪，让整篇文档铺满分页 */
 @media print {
   #titlebar, #menubar, #tabbar, #statusbar, #outline-panel,
-  #left-pane, #divider, .pane-header, .menu-popup, #search-panel { display: none !important; }
+  #left-pane, #divider, .pane-header, .menu-popup, #search-panel, #convert-toast { display: none !important; }
   html, body { height: auto !important; overflow: visible !important; }
   body { display: block !important; }
   #workspace { display: block !important; height: auto !important; zoom: 1 !important; }

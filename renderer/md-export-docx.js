@@ -39,36 +39,89 @@
     return i > 0 ? p.slice(0, i) : '';
   }
 
-  function bytesToDataUrl(bytes) {
-    var bin = '';
-    var CH = 8192;
-    for (var i = 0; i < bytes.length; i += CH) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
-    }
-    return 'data:image/png;base64,' + btoa(bin);
+  // 大文件优化(v8.0.4)：图片字节不再进 JS 内存，docx 里只放带序号的占位数据，
+  // 由 Rust 写盘时按占位序号流式替换为磁盘上的真实图片文件。
+  var PH_MAGIC = '__MDIMG_PLACEHOLDER__'; // 21 字节 + 4 字节 LE 序号
+  var imageCtx = null; // 本次导出的图片登记表 { list: [{seq,path}], byPath: {} }
+
+  function placeholderBytes(seq) {
+    var out = new Uint8Array(PH_MAGIC.length + 4);
+    for (var i = 0; i < PH_MAGIC.length; i++) out[i] = PH_MAGIC.charCodeAt(i);
+    out[PH_MAGIC.length] = seq & 255;
+    out[PH_MAGIC.length + 1] = (seq >> 8) & 255;
+    out[PH_MAGIC.length + 2] = (seq >> 16) & 255;
+    out[PH_MAGIC.length + 3] = (seq >> 24) & 255;
+    return out;
   }
 
-  // 图片 → { bytes, w, h };docPath 为空/读失败时返回 null(调用方渲染占位文本)
+  // 扩展名 → docx 支持类型(png/jpg/gif/bmp;其它格式走占位文本,避免整篇导出失败)
+  function detectImageType(p) {
+    var m = /\.([a-z0-9]+)(?:[?#].*)?$/i.exec(p || '');
+    var e = m ? m[1].toLowerCase() : '';
+    if (e === 'png') return 'png';
+    if (e === 'jpg' || e === 'jpeg') return 'jpg';
+    if (e === 'gif') return 'gif';
+    if (e === 'bmp') return 'bmp';
+    return null;
+  }
+
+  function registerImage(abs) {
+    if (!imageCtx) imageCtx = { list: [], byPath: {} };
+    var hit = imageCtx.byPath[abs];
+    if (hit) return hit;
+    var rec = { seq: imageCtx.list.length + 1, path: abs };
+    imageCtx.byPath[abs] = rec;
+    imageCtx.list.push(rec);
+    return rec;
+  }
+
+  function scaleSize(w, h) {
+    if (w > MAX_IMG_W) { h = Math.round(h * MAX_IMG_W / w); w = MAX_IMG_W; }
+    return { w: w, h: h };
+  }
+
+  // 图片 → { path, type, w, h };docPath 为空/读失败/不支持类型时返回 null(调用方渲染占位文本)
   function resolveImage(src, docPath) {
     var s = src.replace(/\\([_.()*#[\]!])/g, '$1');   // 兼容 Word 转 MD 输出的转义路径
     if (!docPath || /^[a-z]+:/i.test(s)) return Promise.resolve(null);
     var abs = dirname(docPath) + '/' + s.replace(/^\.\//, '');
-    return window.mdAPI.readImageBytes(abs).then(function (arr) {
-      if (!arr || !arr.length) return null;
-      var bytes = new Uint8Array(arr);
-      return new Promise(function (done) {
-        var url = URL.createObjectURL(new Blob([bytes]));
-        var img = new Image();
-        img.onload = function () {
-          URL.revokeObjectURL(url);
-          var w = img.naturalWidth || 400, h = img.naturalHeight || 300;
-          if (w > MAX_IMG_W) { h = Math.round(h * MAX_IMG_W / w); w = MAX_IMG_W; }
-          done({ bytes: bytes, w: w, h: h });
-        };
-        img.onerror = function () { URL.revokeObjectURL(url); done({ bytes: bytes, w: 400, h: 300 }); };
-        img.src = url;
-      });
-    }).catch(function () { return null; });
+    var type = detectImageType(s);
+    if (!type) return Promise.resolve(null);
+    if (imageCtx && imageCtx.dims && imageCtx.dims[abs]) {
+      var d0 = imageCtx.dims[abs];
+      return Promise.resolve({ path: abs, type: type, w: d0.w, h: d0.h });
+    }
+    // 主路径：后端只解析图片文件头拿宽高(流式、不读图片字节、不传输图片内容)
+    var dimP = (window.mdAPI && window.mdAPI.imageDimensions)
+      ? window.mdAPI.imageDimensions(abs).catch(function () { return null; })
+      : Promise.resolve(null);
+    return dimP.then(function (dims) {
+      if (dims && dims.w > 0 && dims.h > 0) {
+        var sz = scaleSize(dims.w, dims.h);
+        if (imageCtx) { imageCtx.dims = imageCtx.dims || {}; imageCtx.dims[abs] = sz; }
+        return { path: abs, type: type, w: sz.w, h: sz.h };
+      }
+      // 兜底：老接口读字节 + blob 测尺寸(仅旧环境/测试沙箱)
+      return window.mdAPI.readImageBytes(abs).then(function (arr) {
+        if (!arr || !arr.length) return null;
+        var bytes = new Uint8Array(arr);
+        return new Promise(function (done) {
+          var url = URL.createObjectURL(new Blob([bytes]));
+          var img = new Image();
+          img.onload = function () {
+            URL.revokeObjectURL(url);
+            var sz = scaleSize(img.naturalWidth || 400, img.naturalHeight || 300);
+            done({ path: abs, type: type, w: sz.w, h: sz.h });
+          };
+          img.onerror = function () {
+            URL.revokeObjectURL(url);
+            var sz = scaleSize(400, 300);
+            done({ path: abs, type: type, w: sz.w, h: sz.h });
+          };
+          img.src = url;
+        });
+      }).catch(function () { return null; });
+    });
   }
 
   // CJK flanking 补解析:CommonMark 规定右闭合符前为标点且后紧跟文字时不构成强调闭合,
@@ -156,7 +209,12 @@
           if (!im) {
             out.push(new D.TextRun({ text: '[图片: ' + (t.text || t.href) + ']', color: '999999', italics: true }));
           } else {
-            out.push(new D.ImageRun({ data: im.bytes, transformation: { width: im.w, height: im.h } }));
+            var rec = registerImage(im.path);
+            out.push(new D.ImageRun({
+              data: placeholderBytes(rec.seq),
+              type: im.type,
+              transformation: { width: im.w, height: im.h }
+            }));
           }
           break;
         }
@@ -482,10 +540,13 @@
    * @param {string} mdText Markdown 全文
    * @param {string|null} docPath 当前文档绝对路径(相对图片基准;null 时图片渲染占位)
    * @param {boolean} formal 正式格式模式:v7.1.4 标准格式说明——标题多级编号/样式表/封面/表格 9pt
-   * @returns {Promise<string>} docx 文件 base64(交后端选路径写盘)
+   * @returns {Promise<{docxB64: string, images: Array<{seq: number, path: string}>}>}
+   *   docxB64 为仅含占位图片的骨架 docx base64；images 为占位序号→真实图片绝对路径表，
+   *   交后端写盘时流式替换真实图片(大文件不再经 JS/IPC 搬运图片字节)
    */
   function exportDocx(mdText, docPath, formal) {
     var D = window.docx;
+    imageCtx = { list: [], byPath: {}, dims: {} }; // 每次导出重建图片登记表
     var tokens = window.marked.lexer(mdText).filter(function (t) { return t.type !== 'space'; });
     var firstH1Text = null;
     if (formal) {
@@ -573,7 +634,7 @@
         for (var i = 0; i < bytes.length; i += CH) {
           bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
         }
-        return btoa(bin);
+        return { docxB64: btoa(bin), images: imageCtx.list.slice() };
       });
     });
   }

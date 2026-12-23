@@ -353,7 +353,7 @@ pub fn pick_copy_image(window: WebviewWindow, doc_path: String) -> Result<Option
 /// 渲染管线来自系统 WebView2 运行时（Edge 共用组件），不增加任何打包体积；
 /// 只导出预览区靠 styles.css 的 @media print 样式隔离。
 #[tauri::command]
-pub fn export_pdf(window: WebviewWindow, default_name: String) -> FileResult {
+pub async fn export_pdf(window: WebviewWindow, default_name: String) -> FileResult {
     use tauri_plugin_dialog::DialogExt;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_7, ICoreWebView2Environment6,
@@ -368,24 +368,28 @@ pub fn export_pdf(window: WebviewWindow, default_name: String) -> FileResult {
     }
 
     let name = if default_name.trim().is_empty() { "文档.pdf".to_string() } else { default_name };
-    let picked = window.dialog().file()
+    // 异步保存对话框：不阻塞主线程（主线程必须持续跑消息循环，WebView2 打印完成回调才能送达）
+    let (tx_pick, mut rx_pick) = tauri::async_runtime::channel::<Option<String>>(1);
+    window.dialog().file()
         .add_filter("PDF 文档", &["pdf"])
         .set_file_name(&name)
-        .blocking_save_file();
-    let path = match picked {
-        Some(p) => match p.into_path() {
-            Ok(pb) => pb.to_string_lossy().to_string(),
-            Err(_) => return canceled_result(),
-        },
-        None => return canceled_result(),
+        .save_file(move |picked| {
+            let p = picked
+                .and_then(|f| f.into_path().ok())
+                .map(|pb| pb.to_string_lossy().to_string());
+            let _ = tx_pick.blocking_send(p);
+        });
+    let path = match rx_pick.recv().await {
+        Some(Some(p)) => p,
+        _ => return canceled_result(),
     };
 
-    let (tx_done, rx_done) = mpsc::channel::<Result<(), String>>();
+    // 在主线程启动 PrintToPdf（不阻塞主线程）；完成回调经 std 通道交给后台线程，
+    // 再由后台线程把结果送回异步命令（避免旧实现嵌套消息泵收不到完成回调导致界面卡在“正在生成”）。
+    let (tx_done, mut rx_done) = tauri::async_runtime::channel::<Result<(), String>>(1);
     let path2 = path.clone();
     let sched = window.with_webview(move |wv| {
-        // PrintToPdf 是异步操作：完成回调持有 handler/settings 引用，必须在主线程
-        // 泵消息等待完成（wry 同款模式），让局部变量存活到回调结束，避免 use-after-free
-        let result = (|| -> Result<(), String> {
+        let started = (|| -> Result<mpsc::Receiver<(Option<String>, bool)>, String> {
             unsafe {
                 let core = wv.controller().CoreWebView2().map_err(|e| e.to_string())?;
                 let core7: ICoreWebView2_7 = core.cast().map_err(|e| e.to_string())?;
@@ -406,34 +410,213 @@ pub fn export_pdf(window: WebviewWindow, default_name: String) -> FileResult {
                 }));
                 core7.PrintToPdf(&HSTRING::from(&path2), &settings, &handler)
                     .map_err(|e| e.to_string())?;
-                match webview2_com::wait_with_pump(rx) {
-                    Ok((None, true)) => Ok(()),
-                    Ok((err, _)) => Err(err.unwrap_or_else(|| "PDF 生成失败".to_string())),
-                    Err(_) => Err("内部通信失败".to_string()),
-                }
+                Ok(rx)
             }
         })();
-        let _ = tx_done.send(result);
+        match started {
+            Ok(rx) => {
+                // 大文档(数百张图/数百页)打印耗时可能远超 2 分钟，放宽到 10 分钟
+                std::thread::spawn(move || {
+                    let res = match rx.recv_timeout(Duration::from_secs(600)) {
+                        Ok((None, true)) => Ok(()),
+                        Ok((err, _)) => Err(err.unwrap_or_else(|| "PDF 生成失败".to_string())),
+                        Err(_) => Err("导出超时".to_string()),
+                    };
+                    let _ = tx_done.blocking_send(res);
+                });
+            }
+            Err(e) => {
+                let _ = tx_done.blocking_send(Err(e));
+            }
+        }
     });
     if let Err(e) = sched {
         return FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(e.to_string()) };
     }
-    match rx_done.recv_timeout(Duration::from_secs(120)) {
-        Ok(Ok(())) => {
+    match rx_done.recv().await {
+        Some(Ok(())) => {
             let name = basename(&path);
             FileResult { canceled: false, saved: true, path: Some(path), fileName: Some(name), content: None, encoding: None, bom: None, error: None }
         }
-        Ok(Err(e)) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(e) },
-        Err(_) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some("导出超时".to_string()) },
+        Some(Err(e)) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(e) },
+        None => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some("导出失败：内部通道关闭".to_string()) },
     }
 }
 
 // ---------- MD 导出 Word 文档 ----------
 
-/// 保存对话框选择 .docx 输出路径，前端生成的 docx（base64）解码后写盘。
+/// 前端导出的图片占位映射：seq 对应 docx 骨架中的占位序号，path 为磁盘真实图片绝对路径
+#[derive(serde::Deserialize)]
+pub struct ReplaceImage {
+    pub seq: u32,
+    pub path: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct ImageDim {
+    pub w: u32,
+    pub h: u32,
+}
+
+/// 占位标记：与 md-export-docx.js 中 PH_MAGIC 保持一致（21 字节 + 4 字节 LE 序号）
+const DOCX_PH_MAGIC: &[u8] = b"__MDIMG_PLACEHOLDER__";
+
+fn docx_placeholder_seq(data: &[u8]) -> Option<u32> {
+    if data.len() == DOCX_PH_MAGIC.len() + 4 && data.starts_with(DOCX_PH_MAGIC) {
+        let o = DOCX_PH_MAGIC.len();
+        Some(u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]))
+    } else {
+        None
+    }
+}
+
+/// 流式解析图片文件头拿宽高（PNG/GIF/BMP/JPEG），不解码像素、不整文件读入。
+/// 供 MD→Word 计算图片显示尺寸，避免大图经 IPC/base64 搬进 WebView。
+fn parse_image_size(path: &str) -> Option<(u32, u32)> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let file = fs::File::open(path).ok()?;
+    let mut r = BufReader::new(file);
+    let mut head = [0u8; 32];
+    let n = read_up_to(&mut r, &mut head);
+    if n >= 24 && head[..8] == [137, 80, 78, 71, 13, 10, 26, 10] {
+        let w = u32::from_be_bytes([head[16], head[17], head[18], head[19]]);
+        let h = u32::from_be_bytes([head[20], head[21], head[22], head[23]]);
+        if w > 0 && h > 0 { return Some((w, h)); }
+    }
+    if n >= 10 && &head[..4] == b"GIF8" {
+        let w = u16::from_le_bytes([head[6], head[7]]) as u32;
+        let h = u16::from_le_bytes([head[8], head[9]]) as u32;
+        if w > 0 && h > 0 { return Some((w, h)); }
+    }
+    if n >= 26 && &head[..2] == b"BM" {
+        let w = i32::from_le_bytes([head[18], head[19], head[20], head[21]]).abs() as u32;
+        let h = i32::from_le_bytes([head[22], head[23], head[24], head[25]]).abs() as u32;
+        if w > 0 && h > 0 { return Some((w, h)); }
+    }
+    if n >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF {
+        // JPEG：逐个标记扫描到 SOF 段（含宽高）
+        let _ = r.seek(SeekFrom::Start(2));
+        let mut b = [0u8; 1];
+        loop {
+            if r.read_exact(&mut b).is_err() { return None; }
+            if b[0] != 0xFF { continue; }
+            let mut marker;
+            loop {
+                if r.read_exact(&mut b).is_err() { return None; }
+                if b[0] != 0xFF { marker = b[0]; break; }
+            }
+            match marker {
+                0x00 | 0x01 | 0xD0..=0xD7 => continue, // 填充/RST，无长度字段
+                0xD9 | 0xDA => return None,            // EOI / SOS 前未见 SOF
+                _ => {}
+            }
+            let mut lenb = [0u8; 2];
+            if r.read_exact(&mut lenb).is_err() { return None; }
+            let seg_len = u16::from_be_bytes(lenb) as u32;
+            if seg_len < 2 { return None; }
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+                let mut sof = [0u8; 5];
+                if r.read_exact(&mut sof).is_err() { return None; }
+                let h = u16::from_be_bytes([sof[1], sof[2]]) as u32;
+                let w = u16::from_be_bytes([sof[3], sof[4]]) as u32;
+                return if w > 0 && h > 0 { Some((w, h)) } else { None };
+            }
+            if r.seek(SeekFrom::Current((seg_len - 2) as i64)).is_err() { return None; }
+        }
+    }
+    None
+}
+
+fn read_up_to<R: std::io::Read>(r: &mut R, buf: &mut [u8]) -> usize {
+    let mut total = 0;
+    while total < buf.len() {
+        match r.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(k) => total += k,
+            Err(_) => break,
+        }
+    }
+    total
+}
+
+#[tauri::command]
+pub fn image_dimensions(path: String) -> Option<ImageDim> {
+    parse_image_size(&path).map(|(w, h)| ImageDim { w, h })
+}
+
+/// 将 docx 骨架中的占位图片流式替换为磁盘真实图片并写出：
+/// 骨架 zip 仅含文本与小占位，输出直接写文件（不在内存里拼 400MB+ docx）。
+fn assemble_docx_to_file(skeleton: &[u8], images: &[ReplaceImage], out_path: &str) -> Result<(), String> {
+    use std::collections::HashMap;
+    use std::io::Cursor;
+    use zip::ZipArchive;
+
+    let mut map: HashMap<u32, &str> = HashMap::new();
+    for im in images {
+        map.insert(im.seq, im.path.as_str());
+    }
+    let mut archive = ZipArchive::new(Cursor::new(skeleton))
+        .map_err(|e| format!("docx 骨架损坏: {}", e))?;
+    let writer = zip::ZipWriter::new(fs::File::create(out_path).map_err(|e| format!("创建输出文件失败: {}", e))?);
+    match write_docx_entries(&mut archive, writer, &map) {
+        Ok(replaced) => {
+            if replaced != map.len() {
+                let _ = fs::remove_file(out_path);
+                return Err(format!("图片占位数量不匹配（已替换 {} / 应有 {}）", replaced, map.len()));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_file(out_path);
+            Err(e)
+        }
+    }
+}
+
+fn write_docx_entries(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    mut writer: zip::ZipWriter<fs::File>,
+    map: &std::collections::HashMap<u32, &str>,
+) -> Result<usize, String> {
+    use std::io::{Read as _, Write as _};
+    use zip::write::SimpleFileOptions;
+    use zip::CompressionMethod;
+
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut replaced = 0usize;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("读取 docx 条目失败: {}", e))?;
+        if entry.is_dir() { continue; }
+        let name = entry.name().to_string();
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf).map_err(|e| format!("读取条目 {} 失败: {}", name, e))?;
+        drop(entry);
+        if name.starts_with("word/media/") {
+            if let Some(seq) = docx_placeholder_seq(&buf) {
+                let path = map.get(&seq).ok_or_else(|| format!("缺少占位图片 {} 的真实路径", seq))?;
+                let real = fs::read(path).map_err(|e| format!("读取图片 {} 失败: {}", path, e))?;
+                writer.start_file(name, stored).map_err(|e| format!("写入 docx 失败: {}", e))?;
+                writer.write_all(&real).map_err(|e| format!("写入 docx 失败: {}", e))?;
+                replaced += 1;
+            } else {
+                writer.start_file(name, stored).map_err(|e| format!("写入 docx 失败: {}", e))?;
+                writer.write_all(&buf).map_err(|e| format!("写入 docx 失败: {}", e))?;
+            }
+            continue;
+        }
+        writer.start_file(name, deflated).map_err(|e| format!("写入 docx 失败: {}", e))?;
+        writer.write_all(&buf).map_err(|e| format!("写入 docx 失败: {}", e))?;
+    }
+    writer.finish().map_err(|e| format!("完成 docx 写入失败: {}", e))?;
+    Ok(replaced)
+}
+
+/// 保存对话框选择 .docx 输出路径，前端生成的 docx 骨架（base64）解码后写盘。
+/// images 非空时：骨架里是占位图片，本命令按占位序号从磁盘流式替换真实图片再写出。
 /// 与 export_pdf 同模式：对话框 + 结果统一走 FileResult。
 #[tauri::command]
-pub fn export_docx_save(window: WebviewWindow, default_name: String, docx_b64: String) -> FileResult {
+pub fn export_docx_save(window: WebviewWindow, default_name: String, docx_b64: String, images: Option<Vec<ReplaceImage>>) -> FileResult {
     use tauri_plugin_dialog::DialogExt;
     let name = if default_name.trim().is_empty() { "文档.docx".to_string() } else { default_name };
     let picked = window.dialog().file()
@@ -448,12 +631,17 @@ pub fn export_docx_save(window: WebviewWindow, default_name: String, docx_b64: S
         None => return FileResult { canceled: true, saved: false, path: None, fileName: None, content: None, encoding: None, bom: None, error: None },
     };
     use base64::Engine as _;
-    match base64::engine::general_purpose::STANDARD.decode(&docx_b64) {
-        Ok(bytes) => match fs::write(&path, &bytes) {
-            Ok(_) => FileResult { canceled: false, saved: true, path: Some(path.clone()), fileName: Some(basename(&path)), content: None, encoding: None, bom: None, error: None },
-            Err(e) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(e.to_string()) },
-        },
-        Err(e) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(format!("docx 数据解码失败: {}", e)) },
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(&docx_b64) {
+        Ok(b) => b,
+        Err(e) => return FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(format!("docx 数据解码失败: {}", e)) },
+    };
+    let write_res = match images.as_ref().filter(|v| !v.is_empty()) {
+        Some(imgs) => assemble_docx_to_file(&bytes, imgs, &path),
+        None => fs::write(&path, &bytes).map_err(|e| e.to_string()),
+    };
+    match write_res {
+        Ok(_) => FileResult { canceled: false, saved: true, path: Some(path.clone()), fileName: Some(basename(&path)), content: None, encoding: None, bom: None, error: None },
+        Err(e) => FileResult { canceled: false, saved: false, path: Some(path), fileName: None, content: None, encoding: None, bom: None, error: Some(e) },
     }
 }
 
@@ -617,4 +805,113 @@ pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("mdedit_test_{}_{}", std::process::id(), name))
+    }
+
+    #[test]
+    fn placeholder_seq_roundtrip() {
+        let mut b = DOCX_PH_MAGIC.to_vec();
+        b.extend_from_slice(&7u32.to_le_bytes());
+        assert_eq!(docx_placeholder_seq(&b), Some(7));
+        assert_eq!(docx_placeholder_seq(b"normal png bytes"), None);
+    }
+
+    #[test]
+    fn parse_image_size_headers() {
+        // PNG
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        png[16..20].copy_from_slice(&320u32.to_be_bytes());
+        png[20..24].copy_from_slice(&200u32.to_be_bytes());
+        let p = temp_path("dim.png");
+        fs::write(&p, &png).unwrap();
+        assert_eq!(parse_image_size(p.to_str().unwrap()), Some((320, 200)));
+        let _ = fs::remove_file(&p);
+
+        // GIF
+        let mut gif = vec![0u8; 10];
+        gif[..6].copy_from_slice(b"GIF89a");
+        gif[6..8].copy_from_slice(&64u16.to_le_bytes());
+        gif[8..10].copy_from_slice(&48u16.to_le_bytes());
+        let p = temp_path("dim.gif");
+        fs::write(&p, &gif).unwrap();
+        assert_eq!(parse_image_size(p.to_str().unwrap()), Some((64, 48)));
+        let _ = fs::remove_file(&p);
+
+        // JPEG (SOF0)
+        let jpg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+            0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x64, 0x00, 0xC8, 0x03, 0x01, 0x11, 0x00,
+        ];
+        let p = temp_path("dim.jpg");
+        fs::write(&p, &jpg).unwrap();
+        assert_eq!(parse_image_size(p.to_str().unwrap()), Some((200, 100)));
+        let _ = fs::remove_file(&p);
+
+        // BMP (宽度 30, 高度 -40 取绝对值)
+        let mut bmp = vec![0u8; 26];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[18..22].copy_from_slice(&30i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&(-40i32).to_le_bytes());
+        let p = temp_path("dim.bmp");
+        fs::write(&p, &bmp).unwrap();
+        assert_eq!(parse_image_size(p.to_str().unwrap()), Some((30, 40)));
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn assemble_replaces_placeholders_and_rejects_mismatch() {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+        // 构造骨架 docx
+        let mut skeleton = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = ZipWriter::new(&mut skeleton);
+            let opt = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            w.start_file("word/document.xml", opt).unwrap();
+            w.write_all(b"<document/>").unwrap();
+            w.start_file("word/media/image1.png", opt).unwrap();
+            let mut ph = DOCX_PH_MAGIC.to_vec();
+            ph.extend_from_slice(&1u32.to_le_bytes());
+            w.write_all(&ph).unwrap();
+            w.finish().unwrap();
+        }
+        let skeleton = skeleton.into_inner();
+
+        let img_path = temp_path("real_image.png");
+        fs::write(&img_path, [137u8, 80, 78, 71, 1, 2, 3]).unwrap();
+        let imgs = vec![ReplaceImage { seq: 1, path: img_path.to_str().unwrap().to_string() }];
+        let out = temp_path("assembled.docx");
+        assemble_docx_to_file(&skeleton, &imgs, out.to_str().unwrap()).unwrap();
+
+        let mut za = ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+        let mut media = Vec::new();
+        std::io::Read::read_to_end(&mut za.by_name("word/media/image1.png").unwrap(), &mut media).unwrap();
+        assert_eq!(media, vec![137, 80, 78, 71, 1, 2, 3]);
+        let mut doc = String::new();
+        std::io::Read::read_to_string(&mut za.by_name("word/document.xml").unwrap(), &mut doc).unwrap();
+        assert_eq!(doc, "<document/>");
+        drop(za);
+        let _ = fs::remove_file(&out);
+
+        // 登记了不存在的占位序号：应报错且不留下半成品文件
+        let bad = vec![
+            ReplaceImage { seq: 1, path: img_path.to_str().unwrap().to_string() },
+            ReplaceImage { seq: 2, path: img_path.to_str().unwrap().to_string() },
+        ];
+        let out2 = temp_path("assembled_bad.docx");
+        let err = assemble_docx_to_file(&skeleton, &bad, out2.to_str().unwrap());
+        assert!(err.is_err());
+        assert!(!out2.exists());
+        let _ = fs::remove_file(&img_path);
+    }
 }

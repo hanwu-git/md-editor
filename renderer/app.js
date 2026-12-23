@@ -1469,18 +1469,51 @@
     }
   }
 
+  // 导出 PDF 前准备：打印会一次性排版整篇文档，预览里 loading="lazy" 的图片若尚未加载
+  // 会漏印成空白。这里把图片切为立即加载并等待完成（设上限避免坏图/超大文档永远卡住）。
+  async function prepareImagesForPrint() {
+    const imgs = Array.from(preview.querySelectorAll('img'));
+    const pending = [];
+    imgs.forEach((img) => {
+      if (img.complete) return;
+      img.loading = 'eager';
+      if (!img.getAttribute('src')) return;
+      pending.push(new Promise((resolve) => {
+        const done = () => resolve();
+        img.addEventListener('load', done, { once: true });
+        img.addEventListener('error', done, { once: true });
+      }));
+    });
+    if (!pending.length) return;
+    await Promise.race([
+      Promise.all(pending),
+      new Promise((resolve) => setTimeout(resolve, 180000))
+    ]);
+  }
+
   // 导出预览区为 PDF：弹保存对话框选路径，WebView2 原生 PrintToPdf 渲染（A4，含背景色）
   async function exportPdf() {
     if (!window.mdAPI || !mdAPI.exportPdf) return;
     const t = curTab();
     const base = ((t && t.filePath) ? state.fileName : (state.fileName || '未命名')).replace(/\.md$/i, '');
+    const toast = $('convert-toast');
+    const text = $('convert-text');
     try {
+      if (toast) {
+        if (text) text.textContent = '正在准备导出 PDF（加载图片）…';
+        toast.classList.remove('hidden');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await prepareImagesForPrint();
+      if (text) text.textContent = '正在生成 PDF…';
       const r = await mdAPI.exportPdf(base + '.pdf');
+      if (toast) toast.classList.add('hidden');
       if (!r || r.canceled) return;
       if (r.error) { alert('导出 PDF 失败：' + r.error); return; }
       if (!r.saved) { alert('导出 PDF 失败'); return; }
       alert('已导出 PDF：\n' + r.path);
     } catch (e) {
+      if (toast) toast.classList.add('hidden');
       alert('导出 PDF 失败（命令异常）：' + (e && e.message ? e.message : e));
     }
   }
@@ -1546,9 +1579,9 @@
       await stage('正在加载转换组件…');
       await window.__mdExportWord.ensureLibs();
       await stage(formal ? '正在生成正式格式 Word / WPS 文档（图片读取中）…' : '正在生成 Word / WPS 文档（图片读取中）…');
-      const docxB64 = await window.__mdExportWord.export(content, docPath, !!formal);
-      await stage('正在写入文件…');
-      const r = await mdAPI.exportDocxSave(defaultName, docxB64);
+      const out = await window.__mdExportWord.export(content, docPath, !!formal);
+      await stage('正在写入文件（嵌入图片）…');
+      const r = await mdAPI.exportDocxSave(defaultName, out.docxB64, out.images);
       if (r && r.canceled) return;
       if (r && r.error) { alert('导出 Word / WPS 失败：' + r.error); return; }
       alert('已导出（Word / WPS 均可直接打开）：\n' + (r && r.path ? r.path : ''));
