@@ -1671,14 +1671,19 @@
         { type: 'sep' },
         { label: '保存', acc: 'Ctrl+S', action: () => saveFile() },
         { label: '另存为…', acc: 'Ctrl+Shift+S', action: () => saveFileAs() },
-        { label: '导出 PDF…', acc: 'Ctrl+P', action: () => exportPdf() },
-        { label: '导入 Word / WPS 文档…', action: () => importWordToMd() },
-        { label: '导出为 Word / WPS 文档…', action: () => exportWordFile() },
-        { label: '导出正式格式 Word / WPS…', action: () => exportWordFile(true) },
         { type: 'sep' },
         { label: '最近打开的文件', sub: true, recent: true },
         { type: 'sep' },
         { label: '退出', acc: 'Alt+F4', danger: true, action: () => window.close() }
+      ],
+      // 转换类功能集中入口：具体转换项作为下拉菜单项
+      '转换': [
+        { label: 'Word / WPS 文档 → Markdown…', action: () => importWordToMd() },
+        { type: 'sep' },
+        { label: 'Markdown → Word / WPS 文档…', action: () => exportWordFile() },
+        { label: 'Markdown → 正式格式 Word / WPS…', action: () => exportWordFile(true) },
+        { type: 'sep' },
+        { label: 'Markdown → PDF…', acc: 'Ctrl+P', action: () => exportPdf() }
       ],
       '编辑': [
         { label: '撤销', acc: 'Ctrl+Z', action: () => document.execCommand('undo') },
